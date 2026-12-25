@@ -1,0 +1,19 @@
+{
+  "name": "moyupals-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "main": "main.cjs",
+  "description": "MoyuPals · Codex、ChatGPT 与 Claude 桌面端伙伴",
+  "license": "GPL-3.0-only",
+  "os": [
+    "win32"
+  ],
+  "scripts": {
+    "start": "electron .",
+    "prestart": "node native/build.cjs"
+  },
+  "dependencies": {
+    "electron": "41.10.7",
+    "koffi": "3.3.8"
+  }
+}

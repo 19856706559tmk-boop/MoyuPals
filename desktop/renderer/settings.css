@@ -1,0 +1,57 @@
+/* MoyuPals · Pixel Companion derivative, modified 2026-12-25. GPL-3.0-only. */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body { display: grid; grid-template-rows: auto auto minmax(0, 1fr) auto; background: var(--surface); color: var(--text); font: 13px/1.45 var(--ui-font); }
+[hidden] { display:none !important; }
+nav { padding:10px 22px 0; display:flex; gap:5px; }
+#client { color:var(--muted); margin-left:9px; margin-right:auto; }
+#overview h2 { margin: 6px 0; }
+.between { display:flex; align-items:center; gap:6px; justify-content:space-between; }
+.meters { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin:4px 0 8px; }
+.meters b { float:right; font-size:16px; line-height:18px; }
+#overview section + section { padding-top:10px; }
+#overview small { display:block; color:var(--muted); font-size:12px; margin-top:5px; }
+#relay + small { font-size: 11px; margin-top: 12px; }
+#overview progress { width:100%; height:6px; display:block; margin:7px 0; border:none; appearance:none; }
+progress::-webkit-progress-bar { border-radius:6px; background:var(--rule); }
+progress::-webkit-progress-value { border-radius:6px; background:#4793ec; }
+#bar-week::-webkit-progress-value { background:#24ad92; }
+#bar-ctx::-webkit-progress-value { background:#9974e4; }
+#overview progress.warn::-webkit-progress-value { background:#dc791a; }
+#overview button { color:var(--accent); border-color:var(--rule); }
+#overview textarea, select { padding:7px 9px; border:1px solid var(--border); color:var(--text); background:var(--surface); border-radius:7px; font:inherit; }
+#overview textarea { margin:5px 0; display:block; width:100%; resize:vertical; min-height:50px; }
+#zh { user-select:text; white-space:pre-wrap; border-left:3px solid var(--accent); margin:10px 0; padding:3px 8px; overflow-wrap:anywhere; }
+input[type=checkbox] { accent-color:var(--accent); vertical-align:middle; }
+header, footer { padding-inline: 22px; }
+header { display: flex; align-items: center; justify-content: space-between; padding-block: 12px 10px; border-bottom: 1px solid var(--rule); -webkit-app-region: drag; }
+h1 { margin: 0; font-size: 18px; font-weight: 650; }
+button { font: inherit; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 5px; padding: 4px 9px; cursor: pointer; }
+button:enabled:is(:hover, :focus-visible), button[aria-pressed="true"] { background: var(--selection); border-color: var(--selection-border); color: var(--strong); }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { opacity: .55; cursor: default; }
+#close { -webkit-app-region: no-drag; font: 23px/1 var(--ui-font); min-width: 31px; }
+main { overflow-y: auto; overscroll-behavior: contain; padding: 14px 22px 16px; scrollbar-gutter: stable; }
+#presets { display: flex; flex-wrap: wrap; gap: 5px; }
+#presets button { border-color: var(--border); }
+#presets button[aria-pressed="true"] { border-color: var(--selection-border); box-shadow: inset 0 0 0 1px var(--selection-border); }
+section + section { border-top: 1px solid var(--rule); }
+h2 { margin: 15px 0 5px; font-size: 14px; font-weight: 650; }
+section { padding-bottom: 10px; }
+.row { display: grid; grid-template-columns: minmax(126px, 1.1fr) minmax(65px, 1.3fr) 65px; gap: 12px; align-items: center; min-height: 31px; }
+label { text-align: start; }
+input[type="range"] { width: 100%; margin: 0; height: 24px; accent-color: var(--accent); cursor: pointer; }
+output { color: var(--muted); font-variant-numeric: tabular-nums; text-align: end; }
+footer { border-top: 1px solid var(--rule); padding-block: 9px 10px; }
+.phase, .actions { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#phase { font-variant-numeric: tabular-nums; }
+#switch { color: var(--accent); }
+.actions { margin-top: 5px; }
+#reset { border-color: var(--border); }
+#done { min-width: 68px; background: var(--primary); color: var(--primary-text); }
+#done:hover { box-shadow: 0 0 0 1px var(--selection-border); }
+#error { margin: 3px 0; color: var(--error); }
+@media (max-width: 425px) {
+  main, header, footer { padding-inline: 12px; }
+  .row { gap: 7px; grid-template-columns: minmax(121px, 1fr) minmax(60px, 1fr) 56px; }
+}

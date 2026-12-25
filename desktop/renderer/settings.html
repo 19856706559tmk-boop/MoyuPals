@@ -1,0 +1,54 @@
+<!-- MoyuPals · Pixel Companion derivative, modified 2026-12-25. GPL-3.0-only. -->
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>摸鱼搭子 · 伙伴设置</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="settings.css">
+  <script defer src="theme.js"></script>
+  <script defer src="settings.js"></script>
+</head>
+<body>
+  <header><h1>摸鱼搭子</h1><span id="client"></span><button id="close" type="button" aria-label="关闭设置">×</button></header>
+  <nav><button id="show-usage" aria-pressed="true">用量与翻译</button><button id="show-behavior" aria-pressed="false">伙伴行为</button></nav>
+  <main>
+    <div id="overview">
+      <section>
+        <div class="between"><h2>剩余额度</h2><label id="account" hidden>Claude 方案 <select id="plan"><option value="auto">按返回数据</option><option value="free">免费账号</option></select></label></div>
+        <div class="meters">
+          <div><span>5 小时</span><b id="five">暂无</b><progress id="bar-five" max="100" value="0"></progress><small id="reset-five"></small></div>
+          <div><span>每周</span><b id="week">暂无</b><progress id="bar-week" max="100" value="0"></progress><small id="reset-week"></small></div>
+        </div>
+        <div class="between"><h2>上下文已用</h2><b id="ctx">暂无</b></div>
+        <progress id="bar-ctx" max="100" value="0"></progress>
+        <small id="source"></small>
+      </section>
+      <section>
+        <div class="between"><h2>本机英译中</h2><button id="selection">读取选中的思考摘要</button></div>
+        <textarea id="english" aria-label="待翻译的英文" rows="3" maxlength="4000" placeholder="选中客户端显示的英文摘要，或粘贴英文"></textarea>
+        <div class="between"><small id="translation-status" role="status"></small><button id="translate">翻译</button></div>
+        <div id="zh" hidden lang="zh-CN"></div>
+      </section>
+      <section>
+        <div class="between"><label><input type="checkbox" id="eco"> 节能模式</label><label><input type="checkbox" id="linked"> 跨客户端联动</label><button id="wave">接力招手</button></div>
+        <small id="relay"></small>
+        <small>由 Pixel Companion（CryingCamel）和 Obsidian Prism（RMvdesi）衍生 · GPLv3</small>
+      </section>
+    </div>
+    <div id="behavior" hidden>
+    <div id="presets" role="group" aria-label="行为预设"></div>
+    <section aria-labelledby="timing-title"><h2 id="timing-title">切换周期与节奏</h2><div id="timings"></div></section>
+    <section aria-labelledby="action-title"><h2 id="action-title">互动与特效概率</h2><div id="weights"></div></section>
+    <section aria-labelledby="style-title"><h2 id="style-title">随机特效样式占比</h2><div id="symbolWeights"></div></section>
+    </div>
+  </main>
+  <footer>
+    <div class="phase"><span id="phase" role="timer">读取阶段中…</span><button type="button" id="switch">立即切换活动／休息</button></div>
+    <p id="error" role="alert" hidden></p>
+    <div class="actions"><button type="button" id="reset" hidden>恢复默认</button><button type="button" id="done">完成</button></div>
+  </footer>
+</body>
+</html>

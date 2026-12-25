@@ -1,0 +1,5 @@
+{
+  "name": "moyupals-bridge",
+  "version": "1.0.0",
+  "description": "为摸鱼搭子提供当前可用的额度、上下文计数和工作状态"
+}

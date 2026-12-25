@@ -1,0 +1,20 @@
+# Runtime dependencies, local preferences, logs and native build output
+**/node_modules/
+**/__pycache__/
+*.pyc
+*.exe
+*.dll
+*.log
+*.tmp
+*.bak
+*.zip
+.env*
+/antigravity/data/
+/desktop/data/
+/claude/*.json
+/shared/deps/
+/shared/en-zh/
+/shared/runtime.json
+/.local/
+.vscode/
+.idea/
