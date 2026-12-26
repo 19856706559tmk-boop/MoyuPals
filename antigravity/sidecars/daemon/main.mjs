@@ -5,8 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { CdpSession } from './cdp.mjs';
-import troupe from '../../../shared/troupe.js';
-import { createRelay } from '../../../shared/relay.cjs';
+import { localDir } from '../../../shared/profile.cjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const data = path.join(root, 'data');
@@ -15,7 +14,7 @@ const binding = '__moyuPalsMessage';
 const read = filename => fs.readFileSync(path.join(root, filename), 'utf8').replace(/^\uFEFF/, '');
 const manifest = JSON.parse(read('plugin.json'));
 const clients = new Map();
-const defaults = { eco: true, linked: true };
+const statusFile = path.join(localDir, 'antigravity.json');
 let stopping = false;
 let timer;
 fs.mkdirSync(data, { recursive: true });
@@ -28,54 +27,27 @@ function log(message) {
   } catch { /* An unavailable log must not affect Antigravity. */ }
 }
 
-function load(filename, fallback) {
-  try { return JSON.parse(read('data/' + filename + '.json')); }
-  catch (error) {
-    if (error.code !== 'ENOENT') log('Invalid settings in ' + filename);
-    return fallback;
-  }
-}
-
-function save(filename, value) {
-  const target = path.join(data, filename + '.json');
-  const temp = target + '.' + randomUUID() + '.tmp';
+function publish() {
+  const windows = [...clients.values()].map(c => c.report).filter(Boolean);
+  const temp = statusFile + '.' + randomUUID() + '.tmp';
   try {
-    fs.writeFileSync(temp, JSON.stringify(value, null, 2) + '\n', { flag: 'wx' });
-    fs.renameSync(temp, target);
-  } finally {
-    try { fs.unlinkSync(temp); } catch {}
-  }
+    fs.mkdirSync(localDir, { recursive:true });
+    fs.writeFileSync(temp, JSON.stringify({at:Date.now(),windows}), {flag:'wx'});
+    fs.renameSync(temp, statusFile);
+  } catch {
+    log('Could not update desktop status');
+  } finally { try { fs.unlinkSync(temp); } catch {} }
 }
-
-function validatePrefs(value) {
-  return {
-    linked: value?.linked !== false,
-    eco: value?.eco !== false,
-  };
-}
-
-let prefs = validatePrefs(load('settings', defaults));
-let pets = troupe.opening(load('pets', JSON.parse(read('config.default.json'))));
 
 function compileClient() {
-  const sources = ['../shared/troupe.js', '../shared/dual-mascot-rig.js', 'runtime/companion-ui.js',
-    'runtime/host-antigravity.js', 'runtime/usage.js', 'runtime/dashboard.js', 'runtime/start.js'].map(read);
-  const [shows, rig, ...scripts] = sources;
-  const css = read('runtime/companion.css');
+  const scripts = ['runtime/host-antigravity.js', 'runtime/usage.js', 'runtime/dashboard.js', 'runtime/start.js'].map(read);
   const panelCss = read('runtime/dashboard.css');
-  const hash = createHash('sha256').update([...sources, css, panelCss].join('\0')).digest('hex').slice(0, 16);
+  const hash = createHash('sha256').update([...scripts, panelCss].join('\0')).digest('hex').slice(0, 16);
   const program = [
     '(function(opts) {',
     'if (window !== window.top || !document.body) return false;',
     'window.__moyuPals?.destroy();',
     'const Star = {};',
-    'const troupe = { exports: {} };',
-    '(function(module) {', shows, '})(troupe);',
-    'opts.troupe = troupe.exports;',
-    'const rig = { exports: {} };',
-    '(function(module, exports){', rig, '})(rig, rig.exports);',
-    'opts.rigMod = rig.exports;',
-    'opts.cssText = ' + JSON.stringify(css) + ';',
     'opts.panelCss = ' + JSON.stringify(panelCss) + ';',
     ...scripts, 'return Star.start(opts);', '})',
   ].join('\n');
@@ -115,43 +87,19 @@ async function pages() {
   });
 }
 
-async function broadcast(sender, kind, value) {
-  const expr = 'window.__moyuPals?.update(' + JSON.stringify(kind) + ',' + JSON.stringify(value) + ')';
-  const work = [];
-  for (const entry of clients.values()) {
-    if (entry !== sender && entry.mounted) work.push(entry.session.evaluate(expr, 3000, entry.context));
-  }
-  await Promise.allSettled(work);
-}
-
-async function handleMessage(entry, event) {
-  if (event.name !== binding || event.executionContextId !== entry.context || !entry.mounted ||
-      typeof event.payload !== 'string' || event.payload.length > 65536) return;
-  const context = entry.context;
-  const valid = () => !stopping && !entry.session.closed && entry.context === context;
-  let msg;
-  try { msg = JSON.parse(event.payload); } catch { return; }
-  if (!msg || msg.key !== entry.key) return;
-  const reply = async data => {
-    if (valid()) await entry.session.evaluate('window.__moyuPals?.receive(' + JSON.stringify(data) + ')', 3000, context).catch(() => {});
-  };
-  try {
-    if (msg.action === 'signal' && prefs.linked) {
-      relay.publish(msg.cue);
-    } else if (msg.action === 'settings') {
-      const next = validatePrefs(msg.value);
-      save('settings', next);
-      prefs = next;
-      await broadcast(entry, 'settings', prefs);
-    } else if (msg.action === 'pets' && typeof msg.value?.mascot === 'string' && msg.value.mascot.length < 64) {
-      save('pets', troupe.opening(msg.value));
-      pets = msg.value;
-      await broadcast(entry, 'pets', pets);
-    }
-  } catch {
-    log('Unable to save preferences');
-    await reply({ error: '保存失败，请检查摸鱼搭子目录的写入权限' });
-  }
+function handleMessage(entry,event) {
+  if (event.name !== binding || event.executionContextId !== entry.context ||
+      typeof event.payload !== 'string' || event.payload.length > 1024) return;
+  let data;
+  try { data = JSON.parse(event.payload); } catch { return; }
+  if (!data || data.key !== entry.key) return;
+  const { left,top,width,height,relative,job,front } = data;
+  if (![left,top,width,height].every(Number.isFinite)) return;
+  if (relative !== null && (!Array.isArray(relative) || relative.length !== 4 ||
+      !relative.every(n => Number.isFinite(n) && n >= -0.05 && n <= 1.1))) return;
+  if (!['','busy','think','ask','terminal','web','error'].includes(job)) return;
+  entry.report = {at:Date.now(),left,top,width,height,relative,job,front:front===true};
+  publish();
 }
 
 async function mount(entry) {
@@ -169,7 +117,7 @@ async function mount(entry) {
     entry.mounted = false;
     entry.context = context;
     entry.key = randomUUID();
-    const opts = { codeHash: client.hash, version: manifest.version, prefs, initialConfig: troupe.opening(pets), key: entry.key };
+    const opts = { codeHash: client.hash, version: manifest.version, key: entry.key };
     const ok = await session.evaluate(client.program + '(' + JSON.stringify(opts) + ')', 8000, context);
     if (ok && entry.context === context) {
       entry.mounted = true;
@@ -191,6 +139,7 @@ async function connect(page) {
     session.onClose = () => {
       if (clients.get(url) === entry) clients.delete(url);
       clearTimeout(entry.retry);
+      publish();
     };
     session.on('Runtime.executionContextCreated', ({ context }) => {
       if (context.auxData?.isDefault) entry.contexts.set(context.auxData.frameId, context.id);
@@ -246,7 +195,7 @@ async function poll() {
 async function stop() {
   if (stopping) return;
   stopping = true;
-  relay.close();
+  try { fs.unlinkSync(statusFile); } catch {}
   clearTimeout(timer);
   await Promise.allSettled(Array.from(clients.values(), async entry => {
     clearTimeout(entry.retry);
@@ -258,9 +207,6 @@ async function stop() {
   process.exit(0);
 }
 
-const relay = createRelay('antigravity', event => {
-  if (prefs.linked) void broadcast(null, 'signal', event);
-});
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(signal, stop);
 log('Starting ' + manifest.version + ' / ' + client.hash);
 void poll();

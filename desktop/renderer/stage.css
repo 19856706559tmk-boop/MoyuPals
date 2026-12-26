@@ -36,6 +36,18 @@
   image-rendering: pixelated;
   pointer-events: none;
 }
+.stage .moyu-action {
+  position: absolute;
+  inset: 0;
+  width: 96px;
+  height: 84px;
+  z-index: 3;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
+.stage .moyu-action[hidden], .stage[data-away] .ag-v2-habitat-prop {
+  display: none !important;
+}
 
 .stage .ag-v2-mini-pile {
   position: absolute;

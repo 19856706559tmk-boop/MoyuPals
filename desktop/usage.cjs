@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const activity = require('../shared/activity.js');
 
 function percentage(n) {
   return typeof n === 'number' && n >= 0 && n <= 100 ? n : null;
@@ -57,7 +58,8 @@ function readSmall(file) {
 
 function recentFiles(root, now) {
   const candidates = [];
-  for (let days = 0; days < 2; days++) {
+  // Long-running conversations keep the directory of their first turn.
+  for (let days = 0; days < 8; days++) {
     const dt = new Date(now);
     dt.setDate(dt.getDate() - days);
     const dir = path.join(root, String(dt.getFullYear()), String(dt.getMonth() + 1).padStart(2, '0'), String(dt.getDate()).padStart(2, '0'));
@@ -82,43 +84,71 @@ function readLatest({ file, size }) {
     const bytes = Buffer.alloc(Math.min(512 * 1024, size));
     const length = fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length);
     const lines = bytes.toString('utf8', 0, length).split('\n');
-    for (let i = lines.length - 1; i >= 0; i--) {
+    let usage, action;
+    for (let i = lines.length - 1; i >= 0 && (!usage || !action); i--) {
       const line = lines[i];
-      if (line.length > 16384 || !line.includes('"token_count"') || !line.includes('"event_msg"')) continue;
+      if (!line.includes('"event_msg"')) continue;
       try {
-        const event = JSON.parse(line);
-        if (event.type === 'event_msg' && event.payload?.type === 'token_count') return event;
+        if (!usage && line.length <= 16384 && line.includes('"token_count"')) {
+          const event = JSON.parse(line);
+          if (event.type === 'event_msg' && event.payload?.type === 'token_count') usage = event;
+        }
+        if (!action) action = activityFromLine(line);
       } catch { /* An in-progress final line is retried on the next sample. */ }
     }
+    return { usage, action };
   } catch { return null; }
   finally { if (fd !== undefined) fs.closeSync(fd); }
   return null;
+}
+
+function activityFromLine(line) {
+  const head = line.slice(0, 1024);
+  const at = Date.parse(head.match(/"timestamp"\s*:\s*"([^"]+)"/)?.[1]);
+  if (!Number.isFinite(at)) return null;
+  if (/"type":"(?:task_complete|turn_aborted)"/.test(head)) return { at, job:'' };
+  if (/"type":"task_started"/.test(head)) return { at, job:'think' };
+  if (!head.includes('"item_completed"')) return null;
+  const type = head.match(/"item":\{"type":"([A-Za-z]+)"/)?.[1];
+  if (!type || !/^(CommandExecution|FileChange|ImageView|WebSearch|CollabAgentToolCall|McpToolCall|Plan)$/.test(type)) return null;
+  if (type === 'CommandExecution') {
+    const parsed = line.match(/"parsed_cmd":\[\{"type":"([^"]+)"/)?.[1];
+    if (parsed === 'read') return {at,job:'read'};
+    if (parsed === 'search' || parsed === 'list_files') return {at,job:'search'};
+  }
+  return {at, job:activity.category(type)};
 }
 
 function makeMonitor(claude) {
   const cache = new Map();
   const root = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
   const local = path.resolve(__dirname, '..', 'claude');
+  let lastRead = 0, lastSnapshot = {};
   return function sample(mode) {
     if (claude) return parseClaude(readSmall(path.join(local, 'quota.json')), mode);
     if (mode === 'chatgpt') return {};
     const now = Date.now();
+    if (now - lastRead < 1600) return lastSnapshot;
+    lastRead = now;
     const files = recentFiles(root, now);
     for (const name of cache.keys()) {
       if (!files.some(f => f.file === name)) cache.delete(name);
     }
-    let newest = {};
+    let newest = {}, action = null;
     for (const f of files) {
       let hit = cache.get(f.file);
       if (hit?.time !== f.time || hit.size !== f.size) {
         hit = { ...f, event: readLatest(f) };
         cache.set(f.file, hit);
       }
-      const row = codexSnapshot(hit.event, now);
+      const row = codexSnapshot(hit.event?.usage, now);
+      const candidate = hit.event?.action;
+      if (candidate && candidate.at > (action?.at || 0) && candidate.at <= now + 1000) action = candidate;
       if (row && row.at > (newest.at || 0)) newest = row;
     }
-    return newest;
+    lastSnapshot = { ...newest, action };
+    return lastSnapshot;
   };
 }
 
-module.exports = { codexSnapshot, parseClaude, makeMonitor, readSmall };
+module.exports = { codexSnapshot, parseClaude, makeMonitor, readSmall, activityFromLine };

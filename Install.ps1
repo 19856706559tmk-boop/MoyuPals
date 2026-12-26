@@ -15,7 +15,8 @@ $root = [IO.Path]::GetFullPath($PSScriptRoot)
 $desktop = Join-Path $root 'desktop'
 $shared = Join-Path $root 'shared'
 $local = Join-Path $root '.local'
-$watcher = Join-Path $desktop 'native\FollowCodex.exe'
+$watcher = Join-Path $desktop 'native\MoyuPalsWatcher.exe'
+$legacyWatcher = Join-Path $desktop 'native\FollowCodex.exe'
 $electron = Join-Path $desktop 'node_modules\electron\dist\electron.exe'
 $shell = New-Object -ComObject WScript.Shell
 $startup = [Environment]::GetFolderPath('Startup')
@@ -73,43 +74,82 @@ function Set-MoyuBridge([bool]$Enabled) {
     [IO.File]::Move($temp,$path,$true)
 }
 
-function Set-MoyuLauncher([string]$Name,[bool]$Enabled) {
-    $shortcut = Join-Path $startup "MoyuPals $Name.lnk"
-    $suffix = if ($Name -eq 'Claude') {'--claude'} else {''}
+$shortcut = Join-Path $startup 'MoyuPals.lnk'
+$names = @('OpenAI','Claude','Antigravity')
+$previous = @()
+$legacyLinks = @()
+if (!$PrepareOnly) {
     if (Test-Path -LiteralPath $shortcut) {
-        $existing = $shell.CreateShortcut($shortcut)
-        if ($existing.TargetPath -ne $watcher -or $existing.Arguments -ne $suffix) {throw "启动项已被占用 $shortcut"}
+        $entry = $shell.CreateShortcut($shortcut)
+        if ($entry.TargetPath -ne $watcher) {throw "启动项已被占用 $shortcut"}
+        foreach ($name in $names) {
+            if (($entry.Arguments -split '\s+') -contains "--$name") {$previous += $name}
+        }
     }
-    if ($Enabled) {
-        $link=$shell.CreateShortcut($shortcut)
-        $link.TargetPath=$watcher
-        $link.WorkingDirectory=$desktop
-        $link.Arguments=$suffix
-        $link.Description="摸鱼搭子 · $Name"
-        $link.Save()
-        $opts=@{ FilePath=$watcher; WindowStyle='Hidden'; WorkingDirectory=$desktop }
-        if ($suffix) { $opts.ArgumentList=$suffix }
-        Start-Process @opts
-    } else {
-        if (Test-Path -LiteralPath $shortcut) {Remove-Item -LiteralPath $shortcut}
-        $watchers=Get-CimInstance Win32_Process -Filter "Name='FollowCodex.exe'" | Where-Object {
-            $_.ExecutablePath -eq $watcher -and (($_.CommandLine -match '--claude') -eq ($Name -eq 'Claude'))
+    foreach ($name in 'OpenAI','Claude') {
+        $path = Join-Path $startup "MoyuPals $name.lnk"
+        if (!(Test-Path -LiteralPath $path)) {continue}
+        $entry = $shell.CreateShortcut($path)
+        $suffix = if ($name -eq 'Claude') {'--claude'} else {''}
+        if ($entry.TargetPath -eq $legacyWatcher -and $entry.Arguments -eq $suffix) {
+            $legacyLinks += $path
+            $previous += $name
         }
-        foreach ($job in $watchers) { Stop-Process -Id $job.ProcessId }
-        $running=Get-CimInstance Win32_Process -Filter "Name='electron.exe'" | Where-Object {
-            $_.ExecutablePath -eq $electron -and $_.CommandLine -match '--managed' -and
-            (($_.CommandLine -match '--claude') -eq ($Name -eq 'Claude'))
+    }
+    $marker = Join-Path $env:USERPROFILE '.gemini\config\plugins\moyupals\.moyupals-install'
+    if ((Test-Path -LiteralPath $marker) -and [IO.File]::ReadAllText($marker) -eq (Join-Path $root 'antigravity')) {
+        $previous += 'Antigravity'
+    }
+}
+$enabled = @($names | Where-Object {
+    if ($Client -contains $_) {!$Uninstall} else {$previous -contains $_}
+})
+
+function Stop-MoyuLauncher {
+    $running = Get-CimInstance Win32_Process -Filter "Name='MoyuPalsWatcher.exe' OR Name='FollowCodex.exe' OR Name='electron.exe'"
+    foreach ($job in $running) {
+        if ($job.ExecutablePath -in @($watcher,$legacyWatcher)) {
+            Stop-Process -Id $job.ProcessId -ErrorAction SilentlyContinue
         }
-        if ($running) {
-            Start-Process -FilePath $electron -ArgumentList ('"' + $desktop + '" --stop ' + $suffix) -WindowStyle Hidden -Wait
+    }
+    foreach ($job in $running) {
+        if ($job.ExecutablePath -ne $electron -or $job.CommandLine -notmatch ' --managed\b' -or
+            $job.CommandLine -match ' --type=' -or !$job.CommandLine.Contains('"' + $desktop + '"')) {continue}
+        # Version 1.1 used separate profiles, so only the shared instance handles --stop.
+        if ($job.CommandLine -match ' --(?:openai|antigravity|claude)\b' -and $job.CommandLine -notmatch ' --host-window') {
+            Start-Process -FilePath $electron -ArgumentList ('"' + $desktop + '" --stop') -WindowStyle Hidden -Wait
+            Wait-Process -Id $job.ProcessId -Timeout 3 -ErrorAction SilentlyContinue
+        }
+        $alive = Get-CimInstance Win32_Process -Filter "ProcessId=$($job.ProcessId)"
+        if ($alive -and $alive.ExecutablePath -eq $electron -and $alive.CommandLine -ceq $job.CommandLine) {
+            Stop-Process -Id $job.ProcessId -ErrorAction SilentlyContinue
         }
     }
 }
 
-if (!$Uninstall) {
+function Set-MoyuLauncher {
+    if ($enabled.Count) {
+        $flags = ($enabled | ForEach-Object { '--' + $_.ToLowerInvariant() }) -join ' '
+        $link = $shell.CreateShortcut($shortcut)
+        $link.TargetPath = $watcher
+        $link.WorkingDirectory = $desktop
+        $link.Arguments = $flags
+        $link.Description = '摸鱼搭子 · 三宠结伴'
+        $link.Save()
+        if ($shell.CreateShortcut($shortcut).Arguments -ne $flags) {throw '启动项检查失败'}
+        Start-Process -FilePath $watcher -ArgumentList $flags -WorkingDirectory $desktop -WindowStyle Hidden
+    } elseif (Test-Path -LiteralPath $shortcut) {
+        Remove-Item -LiteralPath $shortcut
+    }
+    foreach ($path in $legacyLinks) {
+        if ($shell.CreateShortcut($path).TargetPath -eq $legacyWatcher) {Remove-Item -LiteralPath $path}
+    }
+}
+
+if (!$Uninstall -or $enabled.Count) {
     $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     if ([version]((& $node --version).TrimStart('v')) -lt [version]'22.12.0') {throw '需要 Node.js 22.12 或更新版本'}
-    if ($Client -contains 'OpenAI' -or $Client -contains 'Claude') {
+    if (!$Uninstall -and ($Client -contains 'OpenAI' -or $Client -contains 'Claude')) {
         $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
         $modelArgs = @()
         if ($TranslationPackage) { $modelArgs += (Resolve-Path -LiteralPath $TranslationPackage).ProviderPath }
@@ -118,34 +158,35 @@ if (!$Uninstall) {
         $sample = '"Checking the source code."' | & $python -I -B -X utf8 (Join-Path $shared 'worker.py')
         if ($LASTEXITCODE -or ($sample | ConvertFrom-Json).translation -notmatch '[\u4e00-\u9fff]') {throw '本机翻译自检失败'}
         Write-MoyuJson (Join-Path $shared 'runtime.json') @{python=$python}
-        Push-Location -LiteralPath $desktop
-        try {
-            $ver = (Get-Content package.json -Raw | ConvertFrom-Json).dependencies
-            $ready = (Test-Path -LiteralPath $electron) -and (Test-Path -LiteralPath 'node_modules/koffi/package.json') -and
-                ((Get-Content 'node_modules/electron/dist/version' -Raw).Trim() -eq $ver.electron) -and
-                ((Get-Content 'node_modules/koffi/package.json' -Raw | ConvertFrom-Json).version -eq $ver.koffi)
-            if (!$ready) {
-                & npm.cmd ci --ignore-scripts --no-audit --no-fund
-                if ($LASTEXITCODE) {throw '无法安装桌面依赖'}
-                $fileName = "electron-v$($ver.electron)-win32-x64.zip"
-                $checksums = Get-Content -LiteralPath 'node_modules/electron/checksums.json' -Raw | ConvertFrom-Json -AsHashtable
-                $cached = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'electron\Cache') -File -Recurse -Filter $fileName -ErrorAction SilentlyContinue |
-                    Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $checksums[$fileName] } | Select-Object -First 1
-                if ($cached) {
-                    $pkg = Join-Path $desktop 'node_modules\electron'
-                    [IO.Compression.ZipFile]::ExtractToDirectory($cached.FullName, (Join-Path $pkg 'dist'))
-                    [IO.File]::WriteAllText((Join-Path $pkg 'path.txt'), 'electron.exe')
-                } else {
-                    & $node node_modules/electron/install.js
-                    if ($LASTEXITCODE) {throw '无法安装 Electron'}
-                }
-                if (!(Test-Path -LiteralPath $electron)) {throw '未找到 Electron 运行程序'}
-            }
-            & $node native/build.cjs
-            if ($LASTEXITCODE) {throw '无法编译窗口助手'}
-        } finally {Pop-Location}
     }
-}
+    if (!$PrepareOnly) {Stop-MoyuLauncher}
+    Push-Location -LiteralPath $desktop
+    try {
+        $ver = (Get-Content package.json -Raw | ConvertFrom-Json).dependencies
+        $ready = (Test-Path -LiteralPath $electron) -and (Test-Path -LiteralPath 'node_modules/koffi/package.json') -and
+            ((Get-Content 'node_modules/electron/dist/version' -Raw).Trim() -eq $ver.electron) -and
+            ((Get-Content 'node_modules/koffi/package.json' -Raw | ConvertFrom-Json).version -eq $ver.koffi)
+        if (!$ready) {
+            & npm.cmd ci --ignore-scripts --no-audit --no-fund
+            if ($LASTEXITCODE) {throw '无法安装桌面依赖'}
+            $fileName = "electron-v$($ver.electron)-win32-x64.zip"
+            $checksums = Get-Content -LiteralPath 'node_modules/electron/checksums.json' -Raw | ConvertFrom-Json -AsHashtable
+            $cached = Get-ChildItem -LiteralPath (Join-Path $env:LOCALAPPDATA 'electron\Cache') -File -Recurse -Filter $fileName -ErrorAction SilentlyContinue |
+                Where-Object { (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash -eq $checksums[$fileName] } | Select-Object -First 1
+            if ($cached) {
+                $pkg = Join-Path $desktop 'node_modules\electron'
+                [IO.Compression.ZipFile]::ExtractToDirectory($cached.FullName, (Join-Path $pkg 'dist'))
+                [IO.File]::WriteAllText((Join-Path $pkg 'path.txt'), 'electron.exe')
+            } else {
+                & $node node_modules/electron/install.js
+                if ($LASTEXITCODE) {throw '无法安装 Electron'}
+            }
+            if (!(Test-Path -LiteralPath $electron)) {throw '未找到 Electron 运行程序'}
+        }
+        & $node native/build.cjs
+        if ($LASTEXITCODE) {throw '无法编译窗口助手'}
+    } finally {Pop-Location}
+} else {Stop-MoyuLauncher}
 if ($PrepareOnly) {
     if ($Client -contains 'Antigravity') {
         & $node (Join-Path $root 'antigravity\sidecars\daemon\main.mjs') --check
@@ -155,10 +196,7 @@ if ($PrepareOnly) {
     return
 }
 if ($Client -contains 'Antigravity') { & (Join-Path $root 'antigravity\install.ps1') -Uninstall:$Uninstall }
-foreach ($name in 'OpenAI','Claude') {
-    if ($Client -notcontains $name) {continue}
-    if ($name -eq 'Claude') {Set-MoyuBridge (!$Uninstall)}
-    Set-MoyuLauncher $name (!$Uninstall)
-}
-if ($Uninstall) {Write-Host '已注销指定客户端。'}
-else {Write-Host "摸鱼搭子已登记。$($Client -join ' / ')"}
+if ($Client -contains 'Claude') {Set-MoyuBridge (!$Uninstall)}
+Set-MoyuLauncher
+if ($enabled.Count) {Write-Host "摸鱼搭子已启用 $($enabled -join ' / ')。共用一个启动项。"}
+else {Write-Host '已注销全部客户端。'}

@@ -5,22 +5,26 @@ function createStage(element) {
   let rig = null;
   let config = { mascot: 'off', minis: [], pot: null, presentation: {}, positions: {}, stacks: {} };
   let draft = null;
-  let active = true, eco = true;
-  const mountOptions = { camp: 'gpt', troupe: globalThis.MoyuTroupe, keepTowerSilhouettes: true, prismTower: true, freeRoam: true,
-    retainFrameWhenHidden: true, eco: () => eco, background: () => !active };
-  companion.onPower(state => {
-    active = state.active;
-    eco = state.eco;
-    mountOptions.camp = state.claude ? 'claude' : 'gpt';
-    rig?.setState({ camp: mountOptions.camp });
+  let power = { active:false, eco:true, jobs:{}, travelling:false };
+  const mountOptions = {
+    camp: 'gpt', troupe: globalThis.MoyuTroupe, activity:globalThis.MoyuActivity,
+    keepTowerSilhouettes:true, prismTower:true, freeRoam:true, retainFrameWhenHidden:true,
+    eco: () => power.eco, onFeature: value => companion.stageBusy(value)
+  };
+  function applyPower() {
+    element.toggleAttribute('data-away', !power.active);
+    element.dataset.host = power.kind || '';
+    element.dataset.travelling = String(power.travelling);
+    mountOptions.camp = {openai:'gpt',claude:'claude',antigravity:'gemini'}[power.kind] || 'gpt';
+    rig?.setState({ camp:mountOptions.camp, jobs:power.jobs, travelling:power.travelling });
     rig?.syncPowerState();
+  }
+  companion.onPower(state => {
+    power = state;
+    applyPower();
   });
   companion.onCue(action => {
     rig?.teamCue(action);
-  });
-  companion.onActivity(state => {
-    rig?.setState({ streaming: state.busy });
-    if (state.completed) rig?.notify('complete', {});
   });
   mountOptions.onPlace = (id, position) => {
     if (draft) draft.positions[id] = position;
@@ -157,9 +161,11 @@ function createStage(element) {
     mountOptions.rainbow = next.rainbow;
     if (needsMount) {
       rig?.dispose();
+      companion.stageBusy(false);
       mountOptions.mascot = next.mascot;
       mountOptions.miniCrabIds = next.minis;
       rig = next.mascot === 'off' ? null : mascotModule.mountDualMascotStage(element, mountOptions);
+      applyPower();
     }
     if (needsMount || habitatChanged) rig?.setHabitatPreview(next.habitat);
     if (rig) {
@@ -181,13 +187,7 @@ function createStage(element) {
   function arrange(command) {
     if (!rig) return;
     if (command === 'stack') {
-      rig.triggerDemo('wake');
-      const layout = rig.getLayoutSnapshot();
-      const members = [...layout.actors, ...(layout.miniPileEnabled ? layout.minis : [])];
-      const base = members[0]?.id;
-      if (layout.towers.some((tower) => tower.length === members.length)) return;
-      rig.triggerDemo('unstack');
-      for (const member of members.slice(1)) rig.stackOnto(member.id, base);
+      rig.stackTrio();
     } else if (command === 'home') rig.returnHome();
     requestAnimationFrame(positionHabitat);
   }
@@ -248,6 +248,7 @@ function createStage(element) {
 
   return {
     update, arrange, setObstacle, teamAction, beginLayout, getLayout, endLayout, interactionState,
+    snapshot: () => rig?.getLayoutSnapshot(),
     cycleStatus: () => rig?.getCycleStatus(),
     characterAction: (id, action) => rig?.performCharacter(id, action),
     preview: (id) => rig?.previewCharacter(id),

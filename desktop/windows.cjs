@@ -25,11 +25,7 @@ const getWindowProcess = user32.func('uint32_t __stdcall GetWindowThreadProcessI
 const getClientRect = user32.func('int __stdcall GetClientRect(void *window, _Out_ PrismRect *rect)');
 const clientToScreen = user32.func('int __stdcall ClientToScreen(void *window, _Inout_ PrismPoint *point)');
 const getWindowRect = user32.func('int __stdcall GetWindowRect(void *window, _Out_ PrismRect *rect)');
-const setWindowRegion = user32.func('int __stdcall SetWindowRgn(void *window, void *region, int redraw)');
-const createRegion = gdi32.func('void * __stdcall CreateRectRgn(int left, int top, int right, int bottom)');
-const combineRegion = gdi32.func('int __stdcall CombineRgn(void *result, void *first, void *second, int mode)');
-const deleteRegion = gdi32.func('int __stdcall DeleteObject(void *region)');
-const getFrame = dwm.func('long __stdcall DwmGetWindowAttribute(void *window, uint32_t attribute, _Out_ PrismRect *rect, uint32_t size)');
+
 const getDwmColor = dwm.func('long __stdcall DwmGetWindowAttribute(void *window, uint32_t attribute, _Out_ uint32_t *value, uint32_t size)');
 const windowAt = user32.func('void * __stdcall WindowFromPoint(PrismPoint point)');
 const getAncestor = user32.func('void * __stdcall GetAncestor(void *window, uint32_t flag)');
@@ -45,36 +41,35 @@ const winEvent = koffi.proto('void __stdcall PrismWinEvent(void *hook, uint32_t 
 const hookEvents = user32.func('void * __stdcall SetWinEventHook(uint32_t first, uint32_t last, void *module, PrismWinEvent *callback, uint32_t process, uint32_t thread, uint32_t flags)');
 const unhookEvents = user32.func('int __stdcall UnhookWinEvent(void *hook)');
 
-function isOpenAIClient(executable) {
-  const normalized = path.win32.normalize(executable).toLowerCase();
-  if (process.argv.includes('--claude')) {
-    return /\\windowsapps\\(?:anthropic|claude)[^\\]*\\(?:app\\)?claude\.exe$/.test(normalized) ||
-      /\\(?:anthropic)?claude\\(?:app-[^\\]+\\)?claude\.exe$/.test(normalized);
-  }
-  return /\\windowsapps\\openai\.(codex|chatgpt)_[^\\]+\\(?:app\\)?(?:codex|chatgpt)\.exe$/.test(normalized)
-    || ['ChatGPT', 'Codex'].some((name) => {
-      const local = process.env.LOCALAPPDATA;
-      return local && normalized === path.join(local, 'Programs', name, name + '.exe').toLowerCase();
-    });
+function identifyClient(executable) {
+  const file = path.win32.normalize(executable).toLowerCase();
+  if (/\\windowsapps\\(?:anthropic|claude)[^\\]*\\(?:app\\)?claude\.exe$/.test(file) ||
+      /\\(?:anthropic)?claude\\(?:app-[^\\]+\\)?claude\.exe$/.test(file)) return 'claude';
+  if (/\\(?:programs|program files)\\antigravity\\antigravity\.exe$/.test(file)) return 'antigravity';
+  if (/\\windowsapps\\openai\.(codex|chatgpt)_[^\\]+\\(?:app\\)?(?:codex|chatgpt)\.exe$/.test(file) ||
+      /\\programs\\(chatgpt|codex)\\\1\.exe$/.test(file)) return 'openai';
+  return null;
 }
 
 const PROCESS_IMAGE_BUF = Buffer.allocUnsafe(2048);
 
-function isOpenAIProcess(pid) {
-  const processHandle = openProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
-  if (!processHandle) return false;
-  try {
-    const length = [PROCESS_IMAGE_BUF.length / 2];
-    return Boolean(getProcessImage(processHandle, 0, PROCESS_IMAGE_BUF, length))
-      && isOpenAIClient(PROCESS_IMAGE_BUF.toString('utf16le', 0, length[0] * 2));
-  } finally {
-    closeHandle(processHandle);
+const processCache = new Map();
+function clientKind(pid, now) {
+  const cached = processCache.get(pid);
+  if (cached && cached.until > now) return cached.kind;
+  let kind = null;
+  const handle = openProcess(0x1000, 0, pid);
+  if (handle) {
+    try {
+      const length = [PROCESS_IMAGE_BUF.length / 2];
+      if (getProcessImage(handle, 0, PROCESS_IMAGE_BUF, length)) {
+        kind = identifyClient(PROCESS_IMAGE_BUF.toString('utf16le', 0, length[0] * 2));
+      }
+    } finally { closeHandle(handle); }
   }
+  processCache.set(pid, { kind, until: now + 8000 });
+  return kind;
 }
-
-let cachedPid = 0;
-let cachedMatch = false;
-let cachedAt = 0;
 
 function isMainSurface(window) {
   if (getWindow(window, 4)) return false; // GW_OWNER
@@ -85,50 +80,25 @@ function isMainSurface(window) {
   return !(style & 0x80000000) || Boolean(style & 0x40000);
 }
 
-function clientRect(window) {
-  if (!window || isIconic(window) || !isVisible(window) || !isMainSurface(window)) return null;
-
-  const processId = [0];
-  getWindowProcess(window, processId);
-  const [pid] = processId;
-  if (!pid) return null;
-  if (pid !== cachedPid || Date.now() - cachedAt >= 2000) {
-    cachedMatch = isOpenAIProcess(pid);
-    cachedPid = pid;
-    cachedAt = Date.now();
-  }
-  if (!cachedMatch) return null;
-
-  const rect = {};
-  const extendedFrameBounds = 9;
-  if (getFrame(window, extendedFrameBounds, rect, koffi.sizeof(RECT)) !== 0 && !getWindowRect(window, rect)) return null;
-  const width = rect.right - rect.left;
-  const height = rect.bottom - rect.top;
-  return width > 0 && height > 0 ? { handle: window, pid, x: rect.left, y: rect.top, width, height } : null;
-}
-
-function foregroundClientRect() {
-  return clientRect(getForegroundWindow());
-}
-
-function findClientWindow(preferred) {
-  const client = clientRect(preferred);
-  if (client) return client;
-
-  const preferredPid = [0];
-  getWindowProcess(preferred, preferredPid);
-  let found = null;
-  enumWindows((window) => {
-    const candidate = clientRect(window);
-    if (!candidate) return 1;
-    if (preferredPid[0] && candidate.pid !== preferredPid[0]) {
-      found ??= candidate;
-      return 1;
-    }
-    found = candidate;
-    return 0;
+// Retain minimized hosts as activity sources. Use only visible windows for travel.
+function clientWindows(enabled) {
+  const list = [];
+  const now = Date.now();
+  const front = getForegroundWindow();
+  for (const [id, item] of processCache) if (item.until <= now) processCache.delete(id);
+  enumWindows(window => {
+    if (!isVisible(window) || !isMainSurface(window)) return 1;
+    const id = [0];
+    getWindowProcess(window, id);
+    const kind = id[0] && clientKind(id[0], now);
+    if (!enabled.has(kind)) return 1;
+    const frame = {};
+    if (!getWindowRect(window, frame)) return 1;
+    if (!isIconic(window) && (frame.right - frame.left < 250 || frame.bottom - frame.top < 170)) return 1;
+    list.push({ kind, handle: window, pid: id[0], foreground: window === front });
+    return 1;
   }, 0);
-  return found;
+  return list;
 }
 
 function isClientWindowOpen(client) {
@@ -207,50 +177,6 @@ function keepOffTaskbar(owner) {
   }
 }
 
-function keepAboveClient(owner, client) {
-  const window = owner.readBigUInt64LE(0);
-  if (BigInt(getWindowStyle(window, -8)) !== client.handle) setWindowStyle(window, -8, client.handle);
-  // Put characters above other layers owned by Codex, while keeping them below unrelated apps.
-  let above = getWindow(client.handle, 3);
-  let highestOwned;
-  while (above && getWindow(above, 4) === client.handle) {
-    highestOwned = above;
-    above = getWindow(above, 3);
-  }
-  if (highestOwned === window || above === window) return;
-  const topmost = above && (Number(getWindowStyle(above, -20)) & 0x8);
-  const noMoveResizeOrActivation = 0x1 | 0x2 | 0x10 | 0x200;
-  setWindowPos(window, topmost ? null : above, 0, 0, 0, 0, noMoveResizeOrActivation);
-}
-
-function clipImageFromWindow(owner, image, previous) {
-  const window = owner.readBigUInt64LE(0);
-  if (image) {
-    const frame = {};
-    if (!getWindowRect(window, frame)) return previous;
-    const width = frame.right - frame.left;
-    const height = frame.bottom - frame.top;
-    const left = Math.max(0, Math.floor(image.x - frame.left));
-    const top = Math.max(0, Math.floor(image.y - frame.top));
-    const right = Math.min(width, Math.ceil(image.x + image.width - frame.left));
-    const bottom = Math.min(height, Math.ceil(image.y + image.height - frame.top));
-    if (left < right && top < bottom) {
-      const key = [width, height, left, top, right, bottom].join(',');
-      if (key === previous) return previous;
-
-      const region = createRegion(0, 0, width, height);
-      if (!region) return previous;
-      const cutout = createRegion(left, top, right, bottom);
-      // RGN_DIFF clips both painting and hit-testing. Windows owns the region after installation.
-      const applied = cutout && combineRegion(region, region, cutout, 4) && setWindowRegion(window, region, 1);
-      if (cutout) deleteRegion(cutout);
-      if (!applied) deleteRegion(region);
-      return applied ? key : previous;
-    }
-  }
-  return previous && !setWindowRegion(window, null, 1) ? previous : null;
-}
-
 function watchMenuMouseDown(window, onPress) {
   const wmInput = 0xff;
   const ridInput = 0x10000003;
@@ -274,7 +200,6 @@ function watchMenuMouseDown(window, onPress) {
   };
 }
 
-module.exports = { clientTheme, clientRect, clientFrame, foregroundClientRect, findClientWindow, isClientWindowOpen, isClientVisible,
-  isClientMinimized: (client) => isIconic(client.handle), watchClientWindow,
-  isLayerVisible: (owner) => isVisible(owner.readBigUInt64LE(0)),
-  keepAboveClient, keepOffTaskbar, clipImageFromWindow, isOpenAIClient, watchMenuMouseDown };
+module.exports = { clientTheme, clientFrame, clientWindows, identifyClient, isClientWindowOpen,
+  isClientVisible, watchClientWindow, keepOffTaskbar, watchMenuMouseDown,
+  isForeground: client => !!client && getForegroundWindow() === client.handle };

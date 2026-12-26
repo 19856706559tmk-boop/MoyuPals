@@ -126,6 +126,10 @@ const format = new Intl.NumberFormat('en-US');
 const dateTime = n => new Date(n).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false });
 function showUsage(data) {
   byId('client').textContent = data.client;
+  const atAntigravity = data.client === 'Antigravity';
+  byId('english').closest('section').hidden = atAntigravity;
+  byId('five').closest('section').hidden = atAntigravity;
+  byId('show-usage').textContent = atAntigravity ? '队伍状态' : '用量与翻译';
   byId('account').hidden = data.client !== 'Claude';
   byId('plan').value = data.prefs.plan;
   for (const key of ['linked', 'eco']) byId(key).checked = data.prefs[key];
@@ -145,9 +149,10 @@ function showUsage(data) {
   if (data.client === 'Codex') source = data.at ? '本机最近一次 Codex 请求估算，可能来自其他会话' : '暂无近期 Codex 用量记录';
   if (data.client === 'Claude') source = data.free ? '免费账号 · 仅显示客户端返回的 5 小时额度' : 'Claude Code 最近一次用量回报';
   byId('source').textContent = source + at;
-  const name = { openai:'白龙', claude:'螃蟹', antigravity:'小紫猫' }[data.lastSignal?.source];
-  byId('relay').textContent = !data.prefs.linked ? '仅在当前窗口互动' : name ?
-    '最近收到' + name + '的互动 · ' + dateTime(data.lastSignal.at) : '向其他客户端发送动作，任务结束时一起庆祝。';
+  const names = {dragon:'白龙',clawd:'螃蟹',cat:'紫猫'};
+  const workers = Object.entries(data.jobs).map(([id,job])=>names[id]+' · '+(globalThis.MoyuActivity.labels[job] || '工作中')).join('，');
+  byId('relay').textContent = (workers || '三位搭子空闲中') +
+    ' · 已连接 ' + data.stations.join('、');
 }
 async function refreshUsage() {
   if (document.hidden || byId('overview').hidden) return;

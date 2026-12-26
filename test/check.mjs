@@ -5,11 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { once, EventEmitter } from 'node:events';
+import { EventEmitter } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import usage from '../desktop/usage.cjs';
-import relay from '../shared/relay.cjs';
+import travel from '../desktop/travel.cjs';
+import { features } from '../desktop/pals.cjs';
+import activity from '../shared/activity.js';
 import rig from '../shared/dual-mascot-rig.js';
 import troupe from '../shared/troupe.js';
 import { Translator } from '../shared/translator.mjs';
@@ -39,7 +41,7 @@ test('All saved casts start with exactly three leads and preserve props and pers
       assert.equal(old.mascot, mascot);
     }
   }
-  assert.equal(JSON.parse(read('../antigravity/config.default.json')).mascot, troupe.roster);
+  assert.equal(troupe.opening().mascot, troupe.roster);
 });
 
 test('Six trio scenes have three coordinated parts and draw their props within the stage', () => {
@@ -126,31 +128,80 @@ test('Offline Claude hook can clear stale limits and reports no invented weekly 
   assert.equal(out[name].rateLimits.length, 0);
 });
 
-test('Relay only sends typed gestures, drops duplicate events and never reflects a signal back', async () => {
+test('A fair shared tour waits for a scene, switches on demand and skips unavailable clients', () => {
+  const hosts = [{kind:'openai'},{kind:'claude',foreground:true},{kind:'antigravity'}];
+  const { choose,visit } = travel.createTour(()=>0);
+  assert.equal(choose(hosts,0).kind,'claude');
+  assert.equal(choose(hosts,17500).kind,'claude');
+  assert.equal(choose(hosts,20000,true).kind,'claude');
+  assert.equal(choose(hosts,21000).kind,'openai');
+  assert.equal(choose(hosts,50000).kind,'antigravity');
+  assert.equal(choose(hosts,90000,false,false).kind,'antigravity');
+  visit('openai');
+  assert.equal(choose(hosts,90010,true).kind,'antigravity');
+  assert.equal(choose(hosts,90020,false,false).kind,'openai');
+  assert.equal(choose(hosts.slice(1),90030,true).kind,'claude');
+  assert.equal(choose([],90040),null);
+  for(let i=0;i<10;i++) assert.equal(choose(hosts.slice(0,2),100000+35000*i).kind,i%2?'openai':'claude');
+});
+
+test('Window duplicates, mixed display positions and fractional Antigravity reports', () => {
+  const first={kind:'openai',visible:true}, second={...first,foreground:true};
+  const other={kind:'antigravity',visible:true};
+  assert.deepEqual(travel.firstWindowPerClient([first,second,other,first]),[second,other]);
+  const both = [{...first,mode:'codex'}, {...second,mode:'chatgpt'}];
+  assert.deepEqual(travel.firstWindowPerClient(both).map(travel.stopLabel), ['Codex','ChatGPT']);
+  const tour = travel.createTour();
+  assert.equal(tour.choose(both,1).mode, 'chatgpt');
+  tour.visit('codex');
+  assert.equal(tour.choose(both,2).mode, 'codex');
+  const a={x:-1200,y:10,width:1000,height:1000}, b={x:80,y:500,width:700,height:270};
+  assert.deepEqual(travel.antigravityAnchor(a,{relative:[.1,.8,.7,.1]}),{x:-1100,y:810,width:700,height:100});
+  assert.equal(travel.antigravityAnchor(a,{relative:[.7,.8,.7,.1]}),null);
+  assert.deepEqual(travel.tripFrame(a,b,0),a);
+  assert.deepEqual(travel.tripFrame(a,b,1),b);
+  assert.ok(travel.tripFrame(a,b,.5).x>a.x && travel.tripFrame(a,b,.5).x<b.x);
+});
+
+test('A job stays with its pet across foreground changes, transit and concurrent work', () => {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'moyupals-'));
-  const bus = new EventEmitter();
-  const events = [];
-  const src = relay.createRelay('openai', ev => events.push(ev), dir);
-  const dst = relay.createRelay('antigravity', ev => { events.push(ev); bus.emit('received',ev); }, dir);
+  const ipcMain=new EventEmitter(), app=new EventEmitter(), events=[];
+  ipcMain.handle=ipcMain.on;
+  let host={kind:'antigravity',foreground:true};
+  const p=features({data:dir,app,ipcMain,host:()=>host,send:(_,e)=>events.push(e),fromSettings:()=>true});
+  const states=new Map([['openai',{busy:true,mode:'chatgpt'}],['antigravity',{job:'search'}],['claude',{job:'plan'}]]);
   try {
-    const timeout = setTimeout(() => bus.emit('error', Error('Relay timeout')), 5500);
-    const next = once(bus,'received');
-    assert.equal(src.publish('arbitrary text'),false);
-    assert.equal(src.publish('fireworks'),true);
-    const [evt] = await next.finally(() => clearTimeout(timeout));
-    assert.equal(evt.source,'openai');
-    assert.equal(evt.action,'fireworks');
-    assert.equal(src.publish('wave'),false);
-    await delay(220);
-    assert.equal(events.length,1);
-    assert.deepEqual(Object.keys(evt).sort(),['action','at','source']);
-  } finally {
-    src.close();
-    dst.close();
-    const slot = path.join(dir,'openai.json');
-    if (fs.existsSync(slot)) fs.unlinkSync(slot);
-    fs.rmdirSync(dir);
+    p.report(states);
+    assert.deepEqual(events.at(-1).jobs,{dragon:'busy',cat:'search',clawd:'plan'});
+    assert.equal(p.usage().client,'Antigravity');
+    host={kind:'openai',foreground:false};
+    p.report(states,true);
+    assert.equal(events.at(-1).travelling,true);
+    assert.equal(events.at(-1).active,false);
+    assert.deepEqual(events.at(-1).jobs,events[0].jobs);
+    p.report(states,true);
+    assert.equal(events.length,2);
+    states.delete('claude');
+    states.set('antigravity',{job:''});
+    p.report(states);
+    assert.deepEqual(events.at(-1).jobs,{dragon:'busy'});
+    assert.equal(p.usage().client,'ChatGPT');
+    assert.equal(p.usage().context,undefined);
+    p.report(new Map());
+    assert.deepEqual(events.at(-1).jobs,{});
+  } finally {app.emit('before-quit');fs.rmdirSync(dir);}
+});
+
+test('Work props match tool types. Only the category and timestamp leave the parser',()=>{
+  for(const [name,job] of Object.entries({Read:'read',Bash:'terminal',Write:'code',Glob:'search',WebFetch:'web',TodoWrite:'plan',Skill:'magic',AskUserQuestion:'ask',Task:'summon'})){
+    assert.equal(activity.category(name),job);
   }
+  for(const key of Object.keys(activity.labels)) {
+    for(const id of troupe.members) assert.ok(rig.buildClipLayers(id,activity.pose(key,1),1));
+  }
+  const item={type:'CommandExecution',parsed_cmd:[{type:'read',path:'private-path'}]};
+  const row=JSON.stringify({timestamp:new Date(now).toISOString(),type:'event_msg',payload:{type:'item_completed',item}});
+  assert.deepEqual(usage.activityFromLine(row),{at:now,job:'read'});
 });
 
 test('Context follows the active conversation and requires no external meter or quota service', () => {
@@ -178,7 +229,7 @@ test('Composer yields to a visible existing meter and mounts exactly once when i
   const card=element();
   card.isConnected=true;
   card.closest=key=>key.includes('agent-input-box')?box:card;
-  const env={Star:{},document:{createElement:element,documentElement:{getAttribute:()=>null},querySelector:()=>null},
+  const env={Star:{},document:{createElement:element,documentElement:{classList:{contains:()=>false},dataset:{}},querySelector:()=>null},
     ResizeObserver:class {observe(){} unobserve(){} disconnect(){}},getComputedStyle:()=>({visibility:'visible'})};
   vm.runInNewContext(read('../antigravity/runtime/dashboard.js'),env);
   const ui=env.Star.dashboard({panelCss:''});

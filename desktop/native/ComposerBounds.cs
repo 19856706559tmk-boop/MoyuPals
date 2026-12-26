@@ -270,13 +270,31 @@ internal static class ComposerBounds
                 }
             }
             if (found.Composer == null && (info.AutomationId == "prompt-textarea" || IsChatLabel(info.Name)
-                || className.IndexOf("ProseMirror", StringComparison.OrdinalIgnoreCase) >= 0))
+                || className.IndexOf("ProseMirror", StringComparison.OrdinalIgnoreCase) >= 0)) {
+                // Plain ChatGPT and Claude may place Stop next to the editor.
+                // Run this additional search only if the known layout is absent.
                 found.Composer = edit;
-            if (info.AutomationId == "prompt-textarea" || Regex.IsMatch(info.Name ?? "", @"ChatGPT|Ask anything|问点什么|询问任何问题", RegexOptions.IgnoreCase)) {
+                parent = edit;
+                for (int i = 0; i < 6; i++) {
+                    parent = TreeWalker.RawViewWalker.GetParent(parent);
+                    if (parent == null || parent.Equals(root)) break;
+                    var bounds = ReadBounds(parent);
+                    if (!bounds.IsEmpty && bounds.Height <= info.BoundingRectangle.Height + 240 &&
+                        bounds.Width >= info.BoundingRectangle.Width &&
+                        parent.FindFirst(TreeScope.Descendants, ComposerButtons) != null) {
+                        found.Composer = parent;
+                        break;
+                    }
+                }
+            }
+            // The unified app also labels a Codex editor "使用 ChatGPT 工作".
+            // Only the agent's composer has the permission switcher.
+            if (found.Composer != null && found.Composer != edit &&
+                found.Composer.FindFirst(TreeScope.Descendants, CodexControl) != null) {
+                found.Mode = "codex";
+            } else if (info.AutomationId == "prompt-textarea" ||
+                Regex.IsMatch(info.Name ?? "", @"ChatGPT|Ask anything|问点什么|询问任何问题", RegexOptions.IgnoreCase)) {
                 found.Mode = "chatgpt";
-            } else if (found.Composer != null && found.Composer != edit) {
-                var switcher = found.Composer.FindFirst(TreeScope.Descendants, CodexControl);
-                if (switcher != null) found.Mode = "codex";
             }
             if (found.Composer != null) return found;
         }
@@ -344,12 +362,14 @@ internal static class ComposerBounds
     {
         return name == "Ask anything" || name == "Message ChatGPT" ||
             name == "询问任何问题" || name == "问点什么" || name == "给 ChatGPT 发消息" ||
-            name == "和 Codex 一起工作" || name == "Work with Codex" ||
+            name == "和 Codex 一起工作" || name == "Work with Codex" || name == "使用 ChatGPT 工作" || name == "Work with ChatGPT" ||
             name == "Reply to Claude..." || name == "Reply to Claude" || name == "回复 Claude" || name == "Message Claude";
     }
 
     private static readonly Condition StopButton = new AndCondition(IsButton, OnScreen,
-        Named("停止", "停止生成", "Stop", "Stop generating", "Stop streaming", "停止回复", "Stop response"));
+        Named("停止", "停止生成", "Stop", "Stop generating", "Stop streaming", "停止回复", "Stop response", "Stop generating response", "停止响应"));
+    private static readonly Condition ComposerButtons = new OrCondition(StopButton,
+        new AndCondition(IsButton, OnScreen, Named("发送", "发送消息", "Send", "Send prompt", "Send message", "听写", "Dictate")));
     private static readonly Condition CodexControl = new AndCondition(IsButton, OnScreen,
         Named("更改权限", "Change permissions", "默认权限", "完全访问权限", "自定义权限", "Default permissions", "Full access", "Custom permissions", "审批模式"));
 

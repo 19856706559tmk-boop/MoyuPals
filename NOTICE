@@ -142,3 +142,9 @@ MoyuPals 1.1.0, 2026-12-26. Added the three-character choreography and
 moving props, unified the launch cast, made the habitat optional, improved
 mixed-DPI placement and isolated the Antigravity context readout. The
 Antigravity adapter no longer loads the translation or quota modules.
+
+MoyuPals 1.2.0, 2026-12-26. Replaced per-client renderers with one shared
+Windows overlay, a rotating tour, independent activity signals, new pixel
+props, randomized three-pet stacking and additional idle performances.
+Tool categories and work animations adapted from claude-pet (MIT, see
+claude/LICENSE). The preview uses simulated client activity.

@@ -1424,8 +1424,9 @@
       return Boolean(isFn(root.hasAttribute) && root.hasAttribute(WB));
     };
     // 摸鱼搭子 · 2026-12-25. Pause even free-roaming companions in a background window.
-    const isEcoBackground = () => options.eco?.() && (options.background ? options.background() : doc?.hasFocus?.() === false);
-    const isWindowBlurred = () => Boolean(isDocHidden() || isAttrB() || isEcoBackground() || (!freeRoam && wb));
+    // A non-focusable desktop stage never owns keyboard focus. Only an actually
+    // hidden stage should park. Economy mode controls frame rate, not activity.
+    const isWindowBlurred = () => Boolean(isDocHidden() || (!freeRoam && (isAttrB() || wb)));
     const isHostSleeping = () => {
       if (hostSleep) return true;
       const root = doc?.documentElement;
@@ -1664,6 +1665,15 @@
     let lastHandoffAt = 0;
     let duetUntil = 0;
     const troupe = options.troupe;
+    const activity = options.activity;
+    let working = {};
+    let travelling = false;
+    let stackPlan = null;
+    let nextStack = nowMs() + rand(13000, 23000);
+    let nextGroup = nowMs() + rand(7500, 14500);
+    let nextSolo = nowMs() + rand(3500, 8500);
+    const isWorking = actor => !!working[actor.id];
+    const hasJobs = () => Object.keys(working).length > 0;
     const showNames = Object.keys(troupe?.titles || {});
     let scene = null;
     let previousShow = '';
@@ -1738,6 +1748,17 @@
       cv.height = round(CANVAS_H * dpr);
       if (cv.style) cv.style.transformOrigin = `${(OX + 8) * PX}px ${(OY + 10) * PX}px`;
       btn.appendChild(cv);
+      if (activity) {
+        const layer = doc.createElement('canvas');
+        layer.width = CANVAS_W * 2;
+        layer.height = CANVAS_H * 2;
+        layer.className = 'moyu-action';
+        layer.hidden = true;
+        btn.appendChild(layer);
+        actor.actionLayer = layer;
+        actor.actionContext = layer.getContext('2d');
+        actor.actionContext.scale(2,2);
+      }
       actor.el = btn;
       actor.canvas = cv;
       actor._ctx = isFn(cv.getContext) ? (cv._ctx = cv.getContext('2d')) : null;
@@ -2380,7 +2401,7 @@
           id: e.id,
           ent: e,
           cx: getEntWorldCx(e),
-          halfW: entHalfW(e),
+          halfW: isWorking(e) && maxX-minX >= 260 ? 42 : entHalfW(e),
           locked: e.id === lockedId,
         });
       }
@@ -2503,6 +2524,14 @@
 
     const resolvePoseFor = (actor, now) => {
       if (actor.dragging) return 'dangle';
+      if (stackPlan?.step === 3 && stackPlan.order[1] === actor) {
+        return tickIdx % 24 < 13 ? 'wave' : 'happy';
+      }
+      if (activity && !options.editingLayout && !stackPlan) {
+        const action = visibleAction(actor,now);
+        if (action) return activity.pose(action, tickIdx - (actor.actionTick || 0));
+        if (travelling) return 'walk';
+      }
       const st = seqStep(actor);
       if (st) return st.pose;
       if (actor.overridePose && now < actor.overrideUntil) return actor.overridePose;
@@ -3065,6 +3094,29 @@
       return ent.randomEffect.symbol;
     };
     let lastChromaStepTick = -1;
+    function visibleAction(actor,now) {
+      if (actor.dragging || actor.stackedOn || stackPlan || options.editingLayout) return '';
+      return working[actor.id] || (!travelling && actor.extraUntil > now ? actor.extraAction : '');
+    }
+
+    function paintAction(actor,now) {
+      if (!actor.actionLayer) return;
+      const action = visibleAction(actor,now);
+      const frame = reducedMotion ? 0 : tickIdx;
+      if (actor.lastAction === action && (!action || actor.actionFrame === frame)) return;
+      if (actor.lastAction !== action) {
+        actor.actionTick = frame;
+        actor.lastAction = action;
+        actor.actionLayer.hidden = !action;
+        if (action) actor.el.dataset.action = action;
+        else delete actor.el.dataset.action;
+        actor.el.setAttribute('aria-label', actor.label + (activity.labels[action] ? ' · ' + activity.labels[action] : ''));
+      }
+      actor.actionFrame = frame;
+      actor.actionContext.clearRect(0,0,CANVAS_W,CANVAS_H);
+      if (action) activity.draw(actor.actionContext,action,actor.id,frame-actor.actionTick);
+    }
+
     const renderAllFrames = (now = nowMs()) => {
       if (isVramSleepState()) {
         reclaimStageVram();
@@ -3126,6 +3178,7 @@
       for (const id of activeMainIds()) {
         const a = actors[id];
         if (!a || !a.canvas) continue;
+        paintAction(a,now);
         let pose = resolvePoseFor(a, now);
         const st = seqStep(a);
 
@@ -3226,11 +3279,12 @@
         const riderCompresses = hasRider && !keepTowerSilhouettes;
         const stableTower = keepTowerSilhouettes && (hasRider || a.stackedOn) && !a.dragging;
         const presentation = options.presentation?.[a.id];
-        const effects = presentation?.effect !== false;
-        const previewing = effects && !a.dragging && now < (a.previewUntil ?? 0);
+        const effects = presentation?.effect !== false && !visibleAction(a,now);
+        const previewing = !isWorking(a) && effects && !a.dragging && now < (a.previewUntil ?? 0);
         const towerInFlight = getTowerRoot(id)?.leap?.towerFlight;
         const keepSleepSilhouette = !towerInFlight && (stableTower || (freeRoam && dozing)) && (pose === 'sleep' || pose === 'loaf');
-        const effectivePose = inspectState ? inspectState.pose : stableTower || keepSleepSilhouette || towerInFlight ? 'idle' : previewing ? a.previewPose
+        const celebrating = stackPlan?.step === 3 && stackPlan.order[1] === a;
+        const effectivePose = inspectState ? inspectState.pose : celebrating ? pose : stableTower || keepSleepSilhouette || towerInFlight ? 'idle' : previewing ? a.previewPose
           : riderCompresses && pose === 'idle' ? 'squash' : pose;
         const sulkJitter = effectivePose === 'sulk' && !reducedMotion && !inspectState ? (tickIdx % 4 < 2 ? 0 : -PX) : 0;
         const liftPx = st?.lift && !reducedMotion ? st.lift * PX : 0;
@@ -3280,7 +3334,8 @@
           spawnChromaBurst(getEntWorldCx(a), computeWorldFootY(a) - 6, 1, true);
         }
 
-        const flip = inspectState ? inspectState.mirror : !stableTower && !!a.mirror;
+        const flip = inspectState ? inspectState.mirror : !stableTower &&
+          (a.lastAction === 'moonwalk' ? a.patrolDir > 0 : !!a.mirror);
         const rulerOn = !!(inspectState?.ruler);
         let bLv = 0;
         let bDir = 0;
@@ -3801,6 +3856,7 @@
     };
 
     const stageBusy = () =>
+      hasJobs() || travelling || !!stackPlan ||
       streaming ||
       hasError ||
       yieldMode !== 'none' ||
@@ -3816,6 +3872,7 @@
         if (actor && actor.showClip === actor.overrideUntil) actor.overrideUntil = 0;
       }
       scene = null;
+      options.onFeature?.(false);
       if (!chromaSparks.length) releaseFxCanvas();
     }
 
@@ -3845,6 +3902,7 @@
       if (!troupe || disposed || reducedMotion || options.editingLayout || yieldMode !== 'none') return false;
       const plan = troupe.plan(key, actors);
       if (!plan || plan.order.some(id => !activeIds.includes(id) || actors[id].dragging)) return false;
+      cancelStack();
       endShow();
       cueSerial++;
       duetSerial++;
@@ -3852,10 +3910,11 @@
       for (const id of plan.order) {
         const actor = actors[id];
         routes.delete(id);
-        actor.previewUntil = actor.symUntil = 0;
+        actor.previewUntil = actor.symUntil = actor.extraUntil = 0;
         actor.seq = actor.seqThen = null;
       }
       scene = { ...plan, start: now };
+      options.onFeature?.(true);
       previousShow = key;
       duetUntil = now + plan.duration;
       nextRoam = max(nextRoam, duetUntil + 600);
@@ -5024,7 +5083,7 @@
     let motionRafId = 0;
     let nextMotionPaint = 0;
     function movingNow(now) {
-      if (disposed || parked || dozing || reducedMotion || isDocHidden() || isEcoBackground() || isHostDetached() || isHostSleeping() || isPpOpen()) return false;
+      if (disposed || parked || dozing || reducedMotion || isDocHidden() || isHostDetached() || isHostSleeping() || isPpOpen()) return false;
       if (rootMascotDragAttr || options.isPropDragging?.()) return false;
       if (scene) return true;
       for (const route of routes.values()) if (!(route.pauseUntil > now)) return true;
@@ -5073,7 +5132,6 @@
       let targetMs = TICK;
       if (
         disposed ||
-        isEcoBackground() ||
         isHostDetached() ||
         parked ||
         isDocHidden() ||
@@ -5368,6 +5426,7 @@
     }
 
     function letGroundedPartnersClear(entities, width, now, reserved) {
+      const clearance = ent => isWorking(ent) && width >= 260 ? 42 : entHalfW(ent);
       const grounded = entities.filter((ent) => !ent.stackedOn && !ent.dragging && !ent.ballisticActive
         && !ent.leap && (ent.y || 0) >= -2);
       const current = new Map();
@@ -5375,21 +5434,21 @@
       for (const [index, actor] of grounded.entries()) {
         for (const other of grounded.slice(index + 1)) {
           const sameSize = isMiniEnt(actor) === isMiniEnt(other);
-          const overlap = sameSize ? entHalfW(actor) + entHalfW(other) - 4 : 22;
+          const overlap = sameSize ? clearance(actor) + clearance(other) - 4 : 22;
           if (abs(getEntWorldCx(actor) - getEntWorldCx(other)) >= overlap) continue;
           const pair = `${actor.id}:${other.id}`;
           const since = groundOverlaps.get(pair) ?? now;
           current.set(pair, since);
-          if (yielding || now - since < 650 || routes.get(actor.id)?.escape || routes.get(other.id)?.escape) continue;
+          if (yielding || now - since < 260 || routes.get(actor.id)?.escape || routes.get(other.id)?.escape) continue;
           const candidates = sameSize ? [actor, other] : [isMiniEnt(actor) ? actor : other];
           let best;
           for (const ent of candidates) {
-            if (roamIdle(ent) === 'still' || reserved.has(ent.id) || ent.act || ent.snackUntil > now) continue;
+            if (isWorking(ent) || roamIdle(ent) === 'still' || reserved.has(ent.id) || ent.act || ent.snackUntil > now) continue;
             const from = getEntWorldCx(ent);
             const [left, right] = horizontalLimits(ent);
             const occupied = grounded.filter((blocker) => blocker !== ent).map((blocker) => ({
               x: routes.get(blocker.id)?.escape ? routes.get(blocker.id).target * width : getEntWorldCx(blocker),
-              gap: entHalfW(ent) + entHalfW(blocker) + 6,
+              gap: clearance(ent) + clearance(blocker) + 6,
             }));
             const exits = occupied.flatMap(({ x, gap }) => [x - gap, x + gap]);
             for (const dest of exits) {
@@ -5455,11 +5514,28 @@
       routes.set(ent.id, { target: dest / width, speed, last: now, blockedSteps: 0, escape });
     }
 
+    // Stop short of partners and reserve the lane of a pet already in motion.
+    // Stacking and jumping are intentional crossings and use their own paths.
+    function walkingLane(ent, width) {
+      const from = getEntWorldCx(ent);
+      let [low, high] = horizontalLimits(ent);
+      for (const other of allActiveEnts()) {
+        if (other === ent || other.dragging || other.stackedOn || other.ballisticActive || other.leap) continue;
+        const cx = getEntWorldCx(other);
+        const route = routes.get(other.id);
+        const to = isFin(route?.target) ? route.target * width : cx;
+        const gap = entHalfW(ent) + (isWorking(other) ? 42 : entHalfW(other)) + 8;
+        if (cx < from) low = max(low, max(cx,to) + gap);
+        else high = min(high, min(cx,to) - gap);
+      }
+      return [min(low,from),max(high,from)];
+    }
+
     function startRoamWalk(ent, now, width) {
       const from = getEntWorldCx(ent);
-      const [low, high] = horizontalLimits(ent);
+      const [low, high] = walkingLane(ent,width);
       const distance = rand(65, 230);
-      const dir = from - low < 50 ? 1 : high - from < 50 ? -1 : random() < .5 ? -1 : 1;
+      const dir = min(from-low,high-from)<50 ? (from-low > high-from ? -1 : 1) : random() < .5 ? -1 : 1;
       beginWalkRoute(ent, now, width, clamp(from + dir * distance, low, high), rand(48, 78));
     }
 
@@ -5491,7 +5567,8 @@
 
     function availableForRoam(ent, now, reserved) {
       const root = getTowerRoot(ent.id) || ent;
-      return roamIdle(ent) !== 'still' && !root.dragging && !root.leap && !root.ballisticActive
+      return !isWorking(ent) && !isWorking(root) && !(ent.extraUntil > now) &&
+        roamIdle(ent) !== 'still' && !root.dragging && !root.leap && !root.ballisticActive
         && !reserved.has(root.id) && root.y === 0 && !ent.act && !(ent.snackUntil > now);
     }
 
@@ -5530,13 +5607,6 @@
       };
       addTo('jump', roots.filter((ent) => maxLift(ent) >= 8), (ent) => queueCompanionJump(ent, null, now));
       addTo('jump', topRiders, (ent) => leaveTower(ent, now));
-      if (!towerTransfer) {
-        const pairs = roots.flatMap((mover) => roots.filter((target) => target !== mover
-          && abs(getEntWorldCx(target) - getEntWorldCx(mover)) <= min(210, width * .55)
-          && stackHeight([...getTowerMembers(mover.id), ...getTowerMembers(target.id)]) <= availableHeight())
-          .map((target) => [mover, target]));
-        addTo('jump', pairs, ([mover, target]) => beginTowerTransfer(mover, target, now, undefined, true));
-      }
       addTo('toss', singles.filter((ent) => roamIdle(ent) === 'auto'), (ent) => {
         const dir = getEntWorldCx(ent) > width / 2 ? -1 : 1;
         startEntityBallistic(ent, dir * 2.4, -7.8, { noSnap: true });
@@ -5612,6 +5682,10 @@
       const entities = allActiveEnts();
       const sampleMotion = motionOnly || !motionRafId;
       const airborne = sampleMotion ? advanceCompanionJumps(entities, now) : entities.filter((ent) => ent.leap?.towerFlight);
+      if (stackPlan) {
+        if (!motionOnly) advanceStack(now);
+        return;
+      }
       if (cyclePhase === 'edit' || entities.some((ent) => ent.dragging)) return;
       const width = readStageWidth();
       const reserved = reservedForJump(entities);
@@ -5647,11 +5721,14 @@
       }
       if (cyclePhase !== 'roam') return;
       if (now >= cycleUntil) {
-        if (!airborne.length) returnHome();
+        if (hasJobs()) cycleUntil = now + 12000;
+        else if (!airborne.length) returnHome();
         return;
       }
 
       if (motionOnly) { followWalkRoutes(now, width); return; }
+      if (travelling) return;
+      if (freeRoam && !towerTransfer && !airborne.length && performRandomAction(now)) return;
       if (!towerTransfer && !airborne.length && tryAutoShow(now)) return;
       if (towerTransfer) {
         if (now >= towerTransfer.nextAt) {
@@ -5677,6 +5754,7 @@
 
     // 进入打盹：先打哈欠（错峰 0.4s），哈欠结束后由 resolvePoseFor 接管为 sleep 并拉宽至 400ms
     function startDoze(skipYawn) {
+      if (hasJobs() || stackPlan) return;
       endShow();
       if (dozing) return;
       dozing = true;
@@ -6139,6 +6217,142 @@
       });
     }
 
+    // Full towers have one base and two separate landings. Release the top
+    // first, then the middle, so nobody remains balanced on a missing holder.
+    function cancelStack() {
+      if (!stackPlan) return;
+      stackPlan = null;
+      options.onFeature?.(false);
+      for (const actor of activeMainActors()) {
+        if (actor.dragging) continue;
+        if (actor.stackedOn || actor.leap?.towerFlight) {
+          actor.stackedOn = actor.leap = null;
+          actor.y = actor.perchUntil = 0;
+        }
+      }
+      enforceGroundSeparation(null,true);
+    }
+
+    function stackTrio(now) {
+      if (!troupe || reducedMotion || options.editingLayout || travelling ||
+          !troupe.members.every(id => activeIds.includes(id)) ||
+          allActiveEnts().some(e => e.dragging) || availableHeight() < 118) return false;
+      endShow();
+      cancelStack();
+      markActivity();
+      routes.clear();
+      towerTransfer = null;
+      cueSerial++;
+      duetSerial++;
+      for (const ent of allActiveEnts()) {
+        resetActorTransient(ent);
+        ent.stackedOn = null;
+        ent.y = ent.perchUntil = ent.symUntil = ent.previewUntil = ent.extraUntil = 0;
+      }
+      enforceGroundSeparation(null,true);
+      const order = troupe.members.map(id => actors[id]).sort((a,b) => a.x-b.x);
+      const base = order.splice(1,1)[0];
+      if (random() < .5) order.reverse();
+      stackPlan = {base, order, step:0, after:now, expires:now+14000};
+      options.onFeature?.(true);
+      nextStack = now + rand(42000,69000);
+      recordInteraction('trioStack',base.id,now);
+      advanceStack(now);
+      renderAllFrames(now);
+      return true;
+    }
+
+    function advanceStack(now) {
+      const plan = stackPlan;
+      if (now >= plan.expires || reducedMotion || options.editingLayout ||
+          allActiveEnts().some(a => a.dragging)) { cancelStack(); return; }
+      if (now < plan.after || plan.order.some(a => a.leap)) return;
+      if (plan.step < 2) {
+        if (getTowerMembers(plan.base.id).length !== plan.step+1 ||
+            !queueCompanionJump(plan.order[plan.step],plan.base,now)) {
+          cancelStack();
+          return;
+        }
+        plan.step++;
+        plan.after = now + 350;
+      } else if (plan.step === 2) {
+        if (getTowerMembers(plan.base.id).length !== 3) { cancelStack(); return; }
+        recordInteraction('trioStackComplete',plan.base.id,now);
+        plan.step++;
+        plan.after = now + rand(3400,5200);
+      } else if (plan.step <= 4) {
+        const rider = plan.order[4-plan.step];
+        leaveTower(rider,now);
+        plan.step++;
+        plan.after = now + 380;
+      } else {
+        cancelStack();
+        nextWalk = now + 1700;
+        nextRoam = now + 800;
+        nextShow = max(nextShow,now+3000);
+      }
+    }
+
+    function extra(actor,action,now) {
+      if (!actor || isWorking(actor) || actor.dragging || actor.stackedOn || actor.leap || actor.ballisticActive) return;
+      routes.delete(actor.id);
+      actor.overrideUntil = actor.previewUntil = actor.symUntil = 0;
+      actor.extraAction = action;
+      actor.extraUntil = now+3400;
+      if (action === 'moonwalk') {
+        const [lo,hi] = walkingLane(actor,readStageWidth());
+        const dir = actor.x+48 < (lo+hi)/2 ? 1 : -1;
+        const target = clamp(actor.x+48+dir*99,lo,hi);
+        beginWalkRoute(actor,now,readStageWidth(),target,32);
+        syncMotionRaf();
+      }
+      recordInteraction(action,actor.id,now);
+    }
+
+    function performRandomAction(now) {
+      if (!troupe || reducedMotion || duetUntil>now || options.editingLayout) return false;
+      const leads = troupe.members.map(id => actors[id]).filter(Boolean);
+      const ready = leads.filter(a => !isWorking(a) && !a.stackedOn && !a.ballisticActive &&
+        !a.dragging && !a.leap && !(a.extraUntil>now) && roamIdle(a)==='auto');
+      if (!ready.length) return false;
+      const weights = readBehavior().weights;
+      if (ready.length===3 && now>=nextStack && weights.jump>0) return stackTrio(now);
+      if (now >= nextSolo && weights.gesture > 0 && activity) {
+        nextSolo = now+rand(12000,20000);
+        extra(pickRoam(ready),random()<.5?'juggle':'moonwalk',now);
+        return true;
+      }
+      if (now >= nextGroup && ready.length===3 && weights.theater>0 && !stageBusy()) {
+        nextGroup = now+rand(19000,34000);
+        const action = pickRoam(['wave','coffee','cheer']);
+        playTeam(action);
+        return true;
+      }
+      return false;
+    }
+
+    function playTeam(action) {
+      cancelStack();
+      endShow();
+      const serial = ++cueSerial;
+      const now = nowMs();
+      markActivity();
+      const members = allActiveEnts().filter(a => !a.dragging && !isWorking(a)).sort((a,b)=>getEntWorldCx(a)-getEntWorldCx(b));
+      nextShow = max(nextShow,now+4400);
+      nextRoam = nextWalk = now+3200;
+      duetUntil = now+3200;
+      recordInteraction('team-'+action,members.map(a=>a.id).join(','),now);
+      members.forEach((member,index) => later(index*210,()=>{
+        if (serial !== cueSerial || disposed || member.dragging || getEnt(member.id)!==member ||
+            options.editingLayout || isWorking(member)) return;
+        routes.delete(member.id);
+        member.extraUntil = 0;
+        if (isMiniEnt(member)) crabsWave([member]);
+        else if (action==='coffee') feedActor(member,'coffee');
+        else startClip(member,action==='cheer'?'cheerSticks':'wave',2200);
+      }));
+    }
+
     const mountOntoStack = (riderId, holderId) => {
       const rider = getEnt(riderId);
       const holder = getEnt(holderId);
@@ -6212,6 +6426,44 @@
 
     return {
       setState(next = {}) {
+        if (next.jobs || next.travelling !== undefined) {
+          const jobs = next.jobs || working;
+          const now = nowMs();
+          // A new task interrupts play. A different tool in the same task must
+          // not dislodge a rider in a tower the user explicitly requested.
+          if (Object.keys(jobs).some(id => !working[id])) {
+            cancelStack();
+            endShow();
+            duetSerial++;
+            cueSerial++;
+          }
+          travelling = next.travelling ?? travelling;
+          if (travelling) { cancelStack(); endShow(); }
+          for (const actor of activeMainActors()) {
+            const id = actor.id;
+            if (jobs[id]) {
+              routes.delete(id);
+              if (working[id] !== jobs[id] && !stackPlan) {
+                actor.extraUntil = actor.symUntil = actor.previewUntil = 0;
+                if (!actor.dragging) {
+                  resetActorTransient(actor);
+                  actor.stackedOn = null;
+                  actor.y = 0;
+                }
+              }
+            } else if (working[id] && !['error','stopped','done'].includes(working[id])) {
+              actor.extraAction = 'done';
+              actor.extraUntil = now+1800;
+            }
+          }
+          working = jobs;
+          if ((hasJobs() || travelling) && !stackPlan) {
+            markActivity();
+            if (travelling) routes.clear();
+            enforceGroundSeparation(null,true);
+          }
+          renderAllFrames(now);
+        }
         const prev = [popoverRightWidth, camp, streaming, streamTier, hasError, yieldMode, leapOffsetY, miniPileEnabled, quadEnabled, orchestrator, reducedMotion, mascotSpec];
         if (next.camp !== undefined) camp = normalizeCamp(next.camp);
         if (next.streaming !== undefined) streaming = !!next.streaming;
@@ -6376,27 +6628,21 @@
           return;
         }
         if (!['wave', 'coffee', 'cheer', 'rest'].includes(action)) return;
-        endShow();
-        const serial = ++cueSerial;
-        nextShow = max(nextShow, nowMs() + 5000);
         if (action === 'rest') { this.triggerDemo('doze'); return; }
-        markActivity();
-        const members = allActiveEnts().filter(a => !a.dragging).sort((a, b) => getEntWorldCx(a) - getEntWorldCx(b));
-        const cue = nowMs();
-        recordInteraction('team-' + action, members.map(a => a.id).join(','), cue);
-        members.forEach((member, index) => {
-          later(index * 210, () => {
-            if (serial !== cueSerial || disposed || member.dragging || getEnt(member.id) !== member || options.editingLayout) return;
-            const pose = isMiniEnt(member) ? 'wave' :
-              action === 'coffee' ? 'coffee' : action === 'cheer' ? 'cheerSticks' : 'wave';
-            this.performCharacter(member.id, pose);
-          });
-        });
+        cancelStack();
+        playTeam(action);
       },
+      stackTrio: () => stackTrio(nowMs()),
       performCharacter(id, action) {
         endShow();
+        cancelStack();
         const ent = getEnt(id);
         if (!ent || ent.dragging) return;
+        if (action==='juggle' || action==='moonwalk') {
+          markActivity();
+          extra(ent,action,nowMs());
+          return;
+        }
         routes.delete(id);
         if (action === 'coffee' || action === 'donut') {
           feedActor(ent, action);
@@ -6464,6 +6710,7 @@
         return triggerObstacleEncounter(moverId, obstacleId, forcedAction);
       },
       triggerDemo(kind) {
+        cancelStack();
         endShow();
         const now = nowMs(), leader = leaderActor(), partner = partnerActor();
         inspectState = null;
@@ -6684,6 +6931,8 @@
           },
           lastInteraction: { ...lastInteraction },
           scene: scene && { key: scene.key, beat: scene.index },
+          jobs:{...working},
+          stackStep:stackPlan?.step ?? null,
           minis: miniCrabs.map((mc) => ({
             id: mc.id,
             act: mc.act && tickIdx >= mc.act.start ? mc.act.type : null,

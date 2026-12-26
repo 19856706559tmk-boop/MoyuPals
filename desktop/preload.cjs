@@ -9,7 +9,7 @@ contextBridge.exposeInMainWorld('companion', {
   selection: () => ipcRenderer.invoke('pal-selection'),
   onCue: listener => ipcRenderer.on('pal-cue', (_event, action) => listener(action)),
   onPower: listener => ipcRenderer.on('pal-power', (_event, state) => listener(state)),
-  onActivity: listener => ipcRenderer.on('pal-activity', (_event, state) => listener(state)),
+  stageBusy: value => ipcRenderer.send('stage-busy',value),
   getConfig: () => ipcRenderer.invoke('get-config'),
   theme: () => ipcRenderer.invoke('get-theme'),
   onTheme: (listener) => ipcRenderer.on('pc-theme', (_event, value) => listener(value)),

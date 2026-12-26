@@ -7,8 +7,8 @@ const timings = [
   { key: 'walkIntervalSec', label: '散步换位间隔', min: 1, max: 20, step: 0.5, unit: '秒' },
 ];
 const weights = {
-  gesture: '日常表情与专属动作', effect: '角色头顶特效展示', jump: '跳跃与跨塔叠叠乐',
-  theater: '伙伴双人小剧场', snack: '喂甜甜圈／喝咖啡', rainbow: '小紫猫随机彩虹彩蛋', toss: '偶尔自行抛起弹跳',
+  gesture: '日常表情与专属动作', effect: '角色头顶特效展示', jump: '跳跃与三宠叠罗汉',
+  theater: '伙伴互动与小剧场', snack: '喂甜甜圈／喝咖啡', rainbow: '小紫猫随机彩虹彩蛋', toss: '偶尔自行抛起弹跳',
 };
 const symbolWeights = { original: '角色原有专属特效', heart: '爱心特效', spark: '星芒特效', note: '音符特效' };
 

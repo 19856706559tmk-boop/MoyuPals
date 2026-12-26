@@ -3,15 +3,16 @@ const { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, protocol, screen } 
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { clientTheme, clientFrame, foregroundClientRect, findClientWindow, isClientWindowOpen, isClientVisible, isClientMinimized,
-  keepAboveClient, keepOffTaskbar, isLayerVisible, clipImageFromWindow, watchClientWindow, watchMenuMouseDown } = require('./windows.cjs');
-const { trackComposer } = require('./composer.cjs');
-const { companionBounds, localObstacle, startDrop, dropFrame, sameRect, projectComposer } = require('./layout.cjs');
+const { clientTheme, clientFrame, keepOffTaskbar, watchClientWindow, watchMenuMouseDown } = require('./windows.cjs');
+const { stations } = require('./stations.cjs');
+const { names, stopId, stopLabel, createTour, tripFrame } = require('./travel.cjs');
+const { companionBounds, localObstacle, startDrop, dropFrame } = require('./layout.cjs');
 const rigFile = path.resolve(__dirname, '..', 'shared', 'dual-mascot-rig.js');
 const troupe = require('../shared/troupe.js');
-const { localDir } = require('../shared/relay.cjs');
-const troupeFile = path.resolve(__dirname, '..', 'shared', 'troupe.js');
-const claude = process.argv.includes('--claude');
+const { localDir } = require('../shared/profile.cjs');
+
+const enabled = new Set(Object.keys(names).filter(name => process.argv.includes('--'+name)));
+if (!enabled.size) for (const name of Object.keys(names)) enabled.add(name);
 let pals;
 const { encodeMascotSpec, parseMascotSpec } = require(rigFile);
 
@@ -43,19 +44,18 @@ const signatureMotions = {
 };
 const sharedMotions = Object.assign({}, ...motionGroups.map(({ choices }) => choices));
 const actorDefaults = { appearance: 'original', effect: true, pose: 'auto', idle: 'auto', symbol: 'random' };
-const solo = claude ? 'r:c1' : 'r:d1';
-const defaults = { mascot: troupe.roster, minis: [], pot: null, habitat: 'hourglass', rainbow: 'off', behavior: normalizeBehavior(), presentation: {}, positions: {}, stacks: {} };
+const defaults = { mascot: troupe.roster, minis: [], pot: null, habitat: 'hidden', rainbow: 'off', behavior: normalizeBehavior(), presentation: {}, positions: {}, stacks: {} };
 
 function allowed(choices, value, fallback) {
   return typeof value === 'string' && Object.hasOwn(choices, value) ? value : fallback;
 }
-const composer = trackComposer(placeOverlay);
-const hostArgument = process.argv.find((arg) => /^--host-window=\d+$/.test(arg));
-const hostWindow = hostArgument && BigInt(hostArgument.split('=')[1]);
-
-app.setName(claude ? 'MoyuPals Claude' : 'MoyuPals OpenAI');
-const profile = path.join(app.getPath('appData'), 'MoyuPals', claude ? 'Claude' : 'OpenAI');
-const settingsDir = path.join(localDir, claude ? 'Claude' : 'OpenAI');
+const monitor = stations(enabled,screen,placeOverlay);
+const tour = createTour();
+let trip, tripTimer, availableStops = [], stageBusy = false;
+let lastClientAt = Date.now();
+app.setName('MoyuPals');
+const profile = path.join(app.getPath('appData'), 'MoyuPals', 'Shared');
+const settingsDir = path.join(localDir, 'Shared');
 fs.mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 protocol.registerSchemesAsPrivileged([
@@ -77,26 +77,19 @@ let pointerHit = false;
 let ignoringMouse = null;
 let nextPointerQuery = 0;
 let pendingPointer = null;
+let lastPointerCheck = 0;
 let lastPolledX = NaN;
 let lastPolledY = NaN;
 let activeMenu = null;
 let stopMenuMouse = null;
 let editingLayout = false;
 let lastObstacle = null;
-let previewImage = null;
-let imageClip = null;
 let reducedMotion = false;
 let drop = null;
 let dropTimer;
 let clientSession = null;
-let nextHostSearch = 0;
 let stopClientWatch;
-let lastFrame = null;
-let lastPlacement = null;
-let widthLimit = Infinity;
-let followingWindow = false;
 let hostInForeground = false;
-const waitingUntil = Date.now() + 30000;
 
 function normalizeConfig(input) {
   const roster = parseMascotSpec(input?.mascot) ?? parseMascotSpec(defaults.mascot);
@@ -121,7 +114,7 @@ function normalizeConfig(input) {
     if (Number.isFinite(input.pot.x)) pot = { x: Math.max(0, Math.min(1, input.pot.x)), bottom };
     else if (Number.isInteger(input.pot.right)) pot = { right: Math.max(0, Math.min(2000, input.pot.right)), bottom };
   }
-  const positions = { cat: 0.70, clawd: claude ? 0.91 : 0.56, dragon: claude ? 0.55 : 0.91, whale: 0.42 };
+  const positions = {cat:.74, clawd:.56, dragon:.91, whale:.42};
   for (const id of actorIds) {
     const value = input?.positions?.[id];
     if (Number.isFinite(value)) positions[id] = Math.max(0, Math.min(1, value));
@@ -175,7 +168,7 @@ function send(channel, value) {
 }
 
 function syncMouseInput() {
-  const ignore = !hostInForeground || !(pointerHit || capturing || activeMenu);
+  const ignore = !!trip || !(pointerHit || capturing || activeMenu);
   if (ignore !== ignoringMouse) {
     // Forwarded mouse moves can make the transparent Chromium window change the host's cursor.
     overlay.setIgnoreMouseEvents(ignore);
@@ -194,7 +187,7 @@ function localPointer() {
 }
 
 function syncPointerPolling() {
-  const active = Boolean(hostInForeground && overlay && !overlay.isDestroyed() && overlay.isVisible() && !capturing && !activeMenu);
+  const active = Boolean(!trip && overlay && !overlay.isDestroyed() && overlay.isVisible() && !capturing && !activeMenu);
   if (active && !pointerTimer) {
     pointerTimer = setInterval(pollPointer, 48);
   } else if (!active && pointerTimer) {
@@ -206,7 +199,7 @@ function syncPointerPolling() {
 
 function pollPointer() {
   if (!overlay || overlay.isDestroyed()) return;
-  const point = hostInForeground && overlay.isVisible() && !capturing && !activeMenu && localPointer();
+  const point = !trip && overlay.isVisible() && !capturing && !activeMenu && localPointer();
   if (!point) {
     lastPolledX = lastPolledY = NaN;
     pendingPointer = null;
@@ -221,7 +214,8 @@ function pollPointer() {
     syncMouseInput();
   }
   // 鼠标未移动时跳过 IPC 与 renderer 命中测试，消除静止空耗
-  if (point.x === lastPolledX && point.y === lastPolledY) return;
+  if (point.x === lastPolledX && point.y === lastPolledY && now - lastPointerCheck < 125) return;
+  lastPointerCheck = now;
   lastPolledX = point.x;
   lastPolledY = point.y;
   const id = ++nextPointerQuery;
@@ -288,6 +282,7 @@ function createWindow(options) {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      backgroundThrottling: false,
     },
   });
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -298,7 +293,7 @@ function createWindow(options) {
 function createOverlay() {
   overlay = createWindow({
     title: '摸鱼搭子 · 桌面伙伴', width: 540, height: 270, frame: false, transparent: true,
-    resizable: false, focusable: false, hasShadow: false,
+    resizable: false, focusable: false, hasShadow: false, alwaysOnTop:true,
   });
   syncMouseInput();
   overlay.on('hide', () => {
@@ -309,6 +304,7 @@ function createOverlay() {
     syncMouseInput();
   });
   keepOffTaskbar(overlay.getNativeWindowHandle());
+  overlay.setAlwaysOnTop(true, 'floating');
   return overlay.loadURL(overlayUrl);
 }
 
@@ -319,11 +315,14 @@ const actorLabels = {
 const mainKeys = { clawd: 'c', cat: 'k', dragon: 'd', whale: 'w' };
 
 function openCompanionMenu(id, x, y, context) {
-  if (editingLayout || !hostInForeground || !overlay?.isVisible()) return;
+  if (editingLayout || !!trip || !overlay?.isVisible()) return;
   syncTheme(true);
   const roster = parseMascotSpec(config.mascot);
   const checked = (actor) => mainKeys[actor] ? Boolean(roster[mainKeys[actor]]) : config.minis.includes(actor);
   const count = actorIds.filter(checked).length;
+  const ensureTrio = () => {
+    if (!troupe.members.every(checked)) setConfig({ mascot: troupe.roster, minis: [], stacks: {} });
+  };
   const toggle = (actor, label) => ({
     label, type: 'checkbox', checked: checked(actor), enabled: count > 1 || !checked(actor),
     click: () => {
@@ -339,7 +338,6 @@ function openCompanionMenu(id, x, y, context) {
     label: '本次登场',
     submenu: [
       { label: '三位搭子', click: () => setConfig({ mascot: troupe.roster, minis: [], stacks: {} }) },
-      { label: claude ? '仅小螃蟹' : '仅白龙', click: () => setConfig({ mascot: solo, minis: [], stacks: {} }) },
       ...actorIds.map((actor) => toggle(actor, actorLabels[actor])),
       { type: 'separator' },
       { label: '全员登场', click: () => setConfig({ mascot: 'quad-minis', minis: miniIds }) },
@@ -350,7 +348,10 @@ function openCompanionMenu(id, x, y, context) {
   }));
   const team = (label, command, enabled = true) => ({ label, enabled, click: () => send('team-action', command) });
   const interactions = [
-    { label: '叠叠乐', enabled: count > 1, random: !context?.fullTower, click: () => arrange('stack') },
+    { label: '三宠叠罗汉', random: !context?.fullTower, click: () => {
+      ensureTrio();
+      arrange('stack');
+    } },
     { ...team('落地集合', 'unstack'), random: context?.tower === true },
     team('伙伴小剧场', 'theater'),
     team('彩虹彩蛋', 'rainbow', checked('cat') && config.rainbow !== 'off' && config.presentation.cat?.effect !== false),
@@ -369,7 +370,7 @@ function openCompanionMenu(id, x, y, context) {
     submenu: [
       { label: '三宠小剧场', submenu: Object.entries(troupe.titles).map(([key, label]) => ({
         label, click: () => {
-          if (!troupe.members.every(checked)) setConfig({ mascot: troupe.roster, minis: [], stacks: {} });
+          ensureTrio();
           pals.signal(key);
         },
       })) },
@@ -410,6 +411,7 @@ function openCompanionMenu(id, x, y, context) {
         label: '动作',
         submenu: [
           actorAction('喂甜甜圈', 'donut'), actorAction('喝咖啡', 'coffee'), actorAction('抛起来', 'toss'),
+          ...mini ? [] : [actorAction('杂耍抛球','juggle'),actorAction('墨镜太空步','moonwalk')],
           { type: 'separator' },
           {
             label: '待机动作',
@@ -442,7 +444,13 @@ function openCompanionMenu(id, x, y, context) {
   const habitatMenu = { label: '摆件', submenu: radioRows(habitatChoices, config.habitat, habitat => setConfig({ habitat })) };
   if (actorIds.includes(id)) actions.splice(actions.indexOf(rosterMenu) + 1, 0, habitatMenu);
   else actions.unshift(habitatMenu);
-  actions.unshift({ label: '摸鱼搭子 · 用量与翻译', click: openSettings });
+  if (availableStops.length > 1) {
+    actions.unshift({label:'一起串门',submenu:availableStops.map(stop => ({
+      label:stopLabel(stop), type:'radio', checked:stop.handle===clientSession?.handle,
+      click:()=>{ tour.visit(stopId(stop)); placeOverlay(); },
+    }))});
+  }
+  actions.unshift({ label: clientSession?.kind === 'antigravity' ? '摸鱼搭子 · 伙伴设置' : '摸鱼搭子 · 用量与翻译', click: openSettings });
   const handlers = [];
   const describe = (items) => items.map(({ click, submenu, ...entry }) => ({
     ...entry,
@@ -489,10 +497,6 @@ function hideOverlay() {
   syncPointerPolling();
 }
 
-function updateImageClip(layer = overlay.getNativeWindowHandle()) {
-  imageClip = clipImageFromWindow(layer, previewImage, imageClip);
-}
-
 function positionOverlay(next, animate = true) {
   const previous = overlay.getBounds();
   const floor = next.y + next.height;
@@ -508,7 +512,6 @@ function positionOverlay(next, animate = true) {
       const { target, motion } = drop;
       const frame = dropFrame(motion, performance.now());
       overlay.setBounds({ ...target, y: frame.floor - target.height });
-      updateImageClip();
       if (frame.done) stopDrop();
     }, 16);
     return;
@@ -517,137 +520,106 @@ function positionOverlay(next, animate = true) {
 }
 
 function attachClient(client) {
-  if (!client || client.handle === clientSession?.handle) return;
-  stopClientWatch?.();
+  if (clientSession?.handle !== client.handle) {
+    stopClientWatch?.();
+    lastHostTheme = null;
+    nextThemeSample = 0;
+    stopClientWatch = watchClientWindow(client, placeOverlay);
+  }
   clientSession = client;
-  lastHostTheme = null;
-  nextThemeSample = 0;
-  lastFrame = lastPlacement = null;
-  widthLimit = Infinity;
-  followingWindow = false;
-  stopClientWatch = watchClientWindow(client, placeOverlay);
+  hostInForeground = client.foreground;
 }
 
-function readPlacement(frame, sample) {
-  if (!sameRect(frame, lastFrame)) {
-    lastFrame = frame;
-    followingWindow = true;
+function stopTrip() {
+  clearInterval(tripTimer);
+  tripTimer = null;
+  trip = null;
+}
+
+function beginTrip(next) {
+  const from = overlay.getBounds();
+  const distance = Math.hypot(from.x - next.x, from.y - next.y);
+  if (reducedMotion || !overlay.isVisible()) {
+    positionOverlay(next,false);
+    return;
   }
-  const animate = !followingWindow;
-  const projected = lastPlacement && projectComposer(lastPlacement, frame, widthLimit);
-  // UI Automation can report the old renderer bounds after the native window has already resized.
-  const stale = followingWindow && sample && projected && !sameRect(projected.anchor, lastPlacement.anchor)
-    && sameRect(sample.anchor, lastPlacement.anchor);
-  if (sample && sameRect(sample.frame, frame) && !stale) {
-    lastPlacement = sample;
-    const left = sample.anchor.x - frame.x;
-    const right = frame.width - left - sample.anchor.width;
-    if (Math.min(left, right) > 32) widthLimit = sample.anchor.width;
-    followingWindow = false;
-    return { bounds: sample, animate };
-  }
-  // Keep the placement through preview and brief gaps in the tracked input geometry.
-  return { bounds: projected, animate: false };
+  stopDrop();
+  trip = { from, next, start:performance.now(), duration:Math.max(900, Math.min(3500, distance * 1.5)) };
+  pointerHit = false;
+  syncMouseInput();
+  tripTimer = setInterval(() => {
+    if (quitting || !trip || overlay.isDestroyed()) { stopTrip(); return; }
+    const fraction = (performance.now()-trip.start)/trip.duration;
+    overlay.setBounds(tripFrame(trip.from,trip.next,fraction));
+    if (fraction >= 1) {
+      stopTrip();
+      placeOverlay();
+    }
+  }, pals.prefs.eco ? 34 : 17);
 }
 
 function placeOverlay() {
-  if (!overlay || overlay.isDestroyed()) return;
-  if (clientSession && !isClientWindowOpen(clientSession)) {
-    app.quit();
+  if (quitting || !overlay || overlay.isDestroyed() || !pals) return;
+  const now = Date.now();
+  const { count, status, visible } = monitor.read(now);
+  if (count) lastClientAt = now;
+  if (!count && now-lastClientAt > 5000) { app.quit(); return; }
+  const stops = [];
+  for (const client of visible) {
+    const anchor = screen.screenToDipRect(null, client.anchor);
+    const work = screen.getDisplayMatching(anchor).workArea;
+    const bounds = companionBounds(anchor,work);
+    if (bounds) stops.push({...client,bounds});
+  }
+  availableStops = stops;
+  const holding = capturing || activeMenu || editingLayout || settingsWindow || trip || stageBusy;
+  const selected = tour.choose(stops,now,!!holding,pals.prefs.linked);
+  if (!selected) {
+    stopTrip();
+    stopClientWatch?.();
+    stopClientWatch = null;
+    clientSession = null;
+    hostInForeground = false;
+    pals.report(status);
+    if (count && overlay.isVisible()) {
+      // Minimized and transiently unavailable inputs have no valid travel target.
+      // Keep the last visible stage on screen until a composer reappears.
+      const b = overlay.getBounds();
+      const area = screen.getDisplayMatching(b).workArea;
+      positionOverlay({ ...b, y:area.y+area.height-b.height },false);
+    } else if (!count) hideOverlay();
     return;
   }
-
-  const foreground = foregroundClientRect();
-  if (activeMenu && foreground?.handle !== clientSession?.handle) closeCompanionMenu();
-  if (foreground) attachClient(foreground);
-  if (!clientSession && hostWindow && Date.now() >= nextHostSearch) {
-    nextHostSearch = Date.now() + 1000;
-    attachClient(findClientWindow(hostWindow));
-  }
-  if (!clientSession && Date.now() > waitingUntil) app.quit();
-  if (hostInForeground !== Boolean(foreground)) {
-    hostInForeground = Boolean(foreground);
-    pals?.state(hostInForeground, null);
-    if (!hostInForeground) {
-      capturing = false;
-      pointerHit = false;
-      pendingPointer = null;
-    }
-    syncMouseInput();
-    syncPointerPolling();
-  }
-  if (activeMenu || editingLayout || settingsWindow) syncTheme();
-  if (!clientSession || !isClientVisible(clientSession)) {
-    composer.read(null);
-    followingWindow = true;
-    stopDrop();
-    // The owner hides and restores its visible companion layer in the same operation.
-    if (!clientSession || !isClientMinimized(clientSession)) hideOverlay();
-    return;
-  }
-  const frame = clientFrame(clientSession);
-  if (!frame?.width || !frame.height) return;
-  let sample = composer.read(clientSession.handle, frame);
-  // A free Claude Chat window can omit both Code integration and the UIA editor.
-  if (claude && !sample && !composer.imageBounds(clientSession.handle) && frame.width > 350 && frame.height > 300) {
-    const width = Math.min(820, Math.floor(frame.width * .6));
-    sample = { frame, mode: 'claude', busy: null, blocked: null,
-      anchor: { x: frame.x + frame.width - width - 36, y: frame.y + frame.height - 42, width, height: 24 } };
-  }
-  pals?.state(hostInForeground, sample);
-  if (!composer.hasVisibleInput(clientSession.handle) && !(claude && sample)) {
-    hideOverlay();
-    return;
-  }
-  previewImage = composer.imageBounds(clientSession.handle);
-  const layer = overlay.getNativeWindowHandle();
-  if (activeMenu) {
-    updateImageClip(layer);
-    return;
-  }
-  const { bounds, animate } = readPlacement(frame, sample);
-  if (!bounds) {
-    hideOverlay();
-    return;
-  }
-  if (capturing && overlay.isVisible()) {
-    updateImageClip(layer);
-    keepAboveClient(layer, clientSession);
-    return;
-  }
-
-  const anchor = screen.screenToDipRect(null, bounds.anchor);
-  const blocked = bounds.blocked && screen.screenToDipRect(null, bounds.blocked);
-  const work = screen.getDisplayMatching(anchor).workArea;
-  const next = companionBounds(anchor, work);
-  if (!next) {
-    hideOverlay();
-    return;
-  }
-  positionOverlay(next, animate);
-  updateImageClip(layer);
-  const obstacle = localObstacle(next, blocked);
+  const switched = clientSession && stopId(clientSession) !== stopId(selected);
+  const movedWindow = clientSession?.handle !== selected.handle;
+  if (movedWindow && trip) stopTrip();
+  attachClient(selected);
+  if (activeMenu || editingLayout || settingsWindow || movedWindow) syncTheme();
+  if (switched && !capturing && !editingLayout && !settingsWindow && !activeMenu) beginTrip(selected.bounds);
+  if (trip) trip.next = selected.bounds;
+  pals.report(status, Boolean(trip));
+  if (activeMenu || capturing || trip) return;
+  positionOverlay(selected.bounds,!movedWindow);
+  const blocked = selected.blocked && screen.screenToDipRect(null,selected.blocked);
+  const obstacle = localObstacle(selected.bounds,blocked);
   const signature = JSON.stringify(obstacle);
   if (signature !== lastObstacle) {
     lastObstacle = signature;
-    send('composer-obstacle', obstacle);
+    send('composer-obstacle',obstacle);
   }
-  keepAboveClient(layer, clientSession);
-  if (!isLayerVisible(layer)) {
-    overlay.showInactive();
-    keepAboveClient(layer, clientSession);
-  }
+  if (!overlay.isVisible()) overlay.showInactive();
+  if (!overlay.isAlwaysOnTop()) overlay.setAlwaysOnTop(true, 'floating');
   syncPointerPolling();
 }
 
 function schedulePlaceOverlay() {
   if (quitting) return;
   clearTimeout(timer);
-  const delay = !clientSession ? 500 : drop ? 45 : followingWindow && hostInForeground ? 95 : hostInForeground ? 300 : 1400;
+  const delay = !clientSession ? 500 : hostInForeground ? 350 : 700;
   timer = setTimeout(() => {
     placeOverlay();
     schedulePlaceOverlay();
-  }, delay);
+  },delay);
 }
 
 function isSender(event) {
@@ -685,7 +657,7 @@ function installIpc() {
     throw new Error('Unknown window');
   });
   ipcMain.handle('save-layout', (event, layout) => {
-    if (!isSender(event) || !editingLayout || !layout || !hostInForeground) throw new Error('Layout editing is inactive');
+    if (!isSender(event) || !editingLayout || !layout) throw new Error('Layout editing is inactive');
     const next = setConfig({ positions: { ...config.positions, ...layout.positions }, stacks: layout.stacks, pot: layout.pot });
     editingLayout = false;
     return next;
@@ -723,9 +695,10 @@ function installIpc() {
     pointerHit = hit === true;
     syncMouseInput();
   });
+  ipcMain.on('stage-busy', (event,busy) => { if (isSender(event)) stageBusy = busy === true; });
   ipcMain.on('overlay-drag', (event, drag) => {
     if (!isSender(event)) return;
-    capturing = hostInForeground && overlay.isVisible() && drag === true;
+    capturing = !trip && overlay.isVisible() && drag === true;
     if (capturing && drop) stopDrop();
     pollPointer();
   });
@@ -746,33 +719,40 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
     clearTimeout(timer);
     clearInterval(pointerTimer);
     stopDrop();
-    composer.close();
+    stopTrip();
+    monitor.close();
   });
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     protocol.handle('moyupals-desktop', (request) => {
       const url = new URL(request.url);
-      const vendor = url.pathname === '/vendor/dual-mascot-rig.js' || url.pathname === '/vendor/troupe.js';
+      const vendor = ['/vendor/dual-mascot-rig.js','/vendor/troupe.js','/vendor/activity.js'].includes(url.pathname);
       if (url.host !== 'app' || (!vendor && !pages.has(url.pathname))) return new Response(null, { status: 404 });
-      const file = vendor ? (url.pathname === '/vendor/troupe.js' ? troupeFile : rigFile)
+      const file = vendor ? path.join(__dirname,'..','shared',path.basename(url.pathname))
         : path.join(__dirname, 'renderer', url.pathname.slice(1));
       return net.fetch(pathToFileURL(file).href);
     });
     fs.mkdirSync(settingsDir, { recursive: true });
     for (const file of ['config.json', 'options.json']) {
-      const oldPath = path.join(profile, file);
       const newPath = path.join(settingsDir, file);
-      if (fs.existsSync(oldPath) && !fs.existsSync(newPath)) fs.copyFileSync(oldPath, newPath, fs.constants.COPYFILE_EXCL);
+      if (fs.existsSync(newPath)) continue;
+      const candidates = ['OpenAI','Claude'].flatMap(kind => [path.join(localDir,kind,file),path.join(app.getPath('appData'),'MoyuPals',kind,file)]);
+      candidates.push(path.resolve(__dirname,'../antigravity/data',file==='config.json'?'pets.json':'settings.json'));
+      const oldPath = candidates.find(name => fs.existsSync(name));
+      if (oldPath) {
+        const legacy = require('./usage.cjs').readSmall(oldPath);
+        if (legacy && file === 'config.json') {
+          legacy.habitat = 'hidden';
+          legacy.stacks = {};
+        }
+        if (legacy) fs.writeFileSync(newPath, JSON.stringify(legacy,null,2),{flag:'wx'});
+      }
     }
     configFile = path.join(settingsDir, 'config.json');
     config = readConfig();
     installIpc();
     pals = require('./pals.cjs').features({
-      claude, data: settingsDir, send, app, ipcMain, host: () => clientSession,
-      resetCast() {
-        if (config.mascot !== troupe.roster) setConfig(troupe.opening(config));
-      },
-      fromSettings: settingsSender, fromOverlay: isSender, openSettings,
+      data: settingsDir, send, app, ipcMain, host: () => clientSession, fromSettings: settingsSender,
     });
     nativeTheme.on('updated', () => { lastHostTheme = null; syncTheme(true); });
     await createOverlay();

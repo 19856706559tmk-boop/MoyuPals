@@ -2,7 +2,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
-const { createRelay } = require('../shared/relay.cjs');
+const activity = require('../shared/activity.js');
+const { names } = require('./travel.cjs');
 const troupe = require('../shared/troupe.js');
 const { readSmall, makeMonitor } = require('./usage.cjs');
 
@@ -15,89 +16,79 @@ function selectedText(handle) {
   });
 }
 
-function features({ claude, data, send, app, host, ipcMain, fromSettings, fromOverlay, openSettings, resetCast }) {
+function features({ data, send, app, host, ipcMain, fromSettings }) {
   const file = path.join(data, 'options.json');
   const config = readSmall(file);
   const prefs = { linked: config?.linked !== false, eco: config?.eco !== false,
     plan: config?.plan === 'free' ? 'free' : 'auto' };
-  const sample = makeMonitor(claude);
-  const source = claude ? 'claude' : 'openai';
-  let pending, busy = null, mode = 'unknown', active = false, translator, lastSignal, lastActivity;
-  let sending = false, warned = false, nextSample = 0;
+  const sample = { openai: makeMonitor(false), claude: makeMonitor(true) };
+  const activityFile = path.resolve(__dirname, '../claude/activity.json');
   const startedAt = Date.now();
-  const relay = createRelay(source, event => {
-    if (!prefs.linked) return;
-    pending = event;
-    playQueued();
-  });
+  const latest = new Map();
+  let translator, sending = false, lastPayload = '', jobs = {}, travelling = false;
 
-  function playQueued() {
-    if (!active || !pending) return;
-    if (Date.now() - pending.at < 30000) {
-      lastSignal = pending;
-      send('pal-cue', pending.action);
-    }
-    pending = null;
-  }
-  function signal(action) {
-    if (!['wave', 'coffee', 'cheer'].includes(action) && !Object.hasOwn(troupe.titles, action)) return;
-    send('pal-cue', action);
-    if (prefs.linked) relay.publish(action);
-  }
-  function power() {
-    send('pal-power', { active, eco: prefs.eco, claude });
-  }
   function usage() {
-    // A normal ChatGPT conversation does not inherit the separate Codex budget.
-    const client = claude ? 'Claude' : mode === 'codex' ? 'Codex' : 'ChatGPT';
-    const values = !claude && mode !== 'codex' ? {} : sample(claude ? prefs.plan : mode);
-    // A Free Chat launch may provide no Code bridge. Don't show a previous login's values.
-    if (claude && values.at < startedAt - 15000) return { client, free: prefs.plan === 'free', prefs, lastSignal, busy };
-    return { client, ...values, prefs, lastSignal, busy };
-  }
-  function state(nextActive, probe) {
-    if (active !== nextActive) {
-      active = nextActive;
-      power();
-      playQueued();
-    }
-    if (!probe || typeof probe.busy !== 'boolean') return;
-    if (mode !== probe.mode) {
-      if (!claude && ['codex', 'chatgpt'].includes(mode) && ['codex', 'chatgpt'].includes(probe.mode)) resetCast();
-      mode = probe.mode;
-      busy = null;
-      warned = false;
-      nextSample = 0;
-    }
-    if (busy !== probe.busy) {
-      const completed = busy === true && !probe.busy;
-      busy = probe.busy;
-      send('pal-activity', { busy, completed });
-      if (completed && prefs.linked) relay.publish('cheer');
-      if (completed) nextSample = Date.now() + 1500;
-    }
-    if (active && Date.now() >= nextSample) {
-      nextSample = Date.now() + (busy ? 15000 : 60000);
-      const data = usage();
-      const low = [data.five, data.week].some(q => q && q.left <= 20) || data.context?.percent >= 80;
-      if (low && !warned) send('character-action', { id: claude ? 'clawd' : 'dragon', action: 'worry' });
-      warned = low;
-    }
+    const current = host();
+    const kind = current?.kind;
+    const mode = current?.mode || latest.get(kind)?.mode;
+    const client = kind === 'openai' ? (mode === 'codex' ? 'Codex' : 'ChatGPT') : names[kind];
+    let values = {};
+    if (kind === 'claude') {
+      values = sample.claude(prefs.plan);
+      if (values.at < startedAt - 15000) values = {free:prefs.plan === 'free'};
+    } else if (kind === 'openai' && mode === 'codex') values = sample.openai(mode);
+    return { client, ...values, prefs, jobs, stations: [...latest.keys()].map(key => names[key]) };
   }
 
-  // Claude Code reports coarse actions even when the window is in the background.
-  const activity = path.resolve(__dirname, '../claude/activity.json');
-  const watch = claude && setInterval(() => {
-    const event = readSmall(activity);
-    if (!event || event.at === lastActivity || !Number.isSafeInteger(event.at) ||
-        Math.abs(Date.now() - event.at) > 10000) return;
-    lastActivity = event.at;
-    const action = { prompt: 'lookNod', tool: 'write', done: 'cheerSticks', stopped: 'worry' }[event.kind];
-    if (typeof action === 'string') send('character-action', { id: 'clawd', action });
-    if (event.kind === 'done' && prefs.linked) relay.publish('cheer');
-  }, 1800);
+  function activityFor(kind, state, now) {
+    if (state.job) return state.job;
+    if (kind === 'claude') {
+      const e = readSmall(activityFile);
+      const age = now - e?.at;
+      if (age >= 0 && e.at >= startedAt - 15000 && age < 90000) {
+        if (e.kind === 'tool') {
+          const action = activity.category(e.tool);
+          if (age < 8000 || action === 'ask') return action;
+        }
+        if (e.kind === 'prompt' || e.kind === 'tool') return 'think';
+        if (age < 2300 && ['done','stopped'].includes(e.kind)) return e.kind;
+      }
+    }
+    if (kind === 'openai' && state.mode === 'codex' && state.busy) {
+      const recent = sample.openai('codex').action;
+      if (recent?.job && now-recent.at < 8000) return recent.job;
+    }
+    return state.busy ? 'busy' : '';
+  }
 
-  ipcMain.on('pal-open', event => { if (fromOverlay(event)) openSettings(); });
+  function report(states, transit = false) {
+    travelling = transit;
+    const now = Date.now();
+    const next = {};
+    for (const key of latest.keys()) if (!states.has(key)) latest.delete(key);
+    for (const [kind, state] of states) {
+      latest.set(kind, state);
+      const id = activity.pets[kind];
+      const action = activityFor(kind, state, now);
+      if (action) next[id] = action;
+    }
+    jobs = next;
+    power();
+  }
+
+  function power() {
+    const current = host();
+    const payload = { eco:prefs.eco, active:!!current?.foreground && !travelling,
+      kind:current?.kind, travelling, jobs };
+    const signature = JSON.stringify(payload);
+    if (signature === lastPayload) return;
+    lastPayload = signature;
+    send('pal-power',payload);
+  }
+
+  function signal(action) {
+    if (['wave','coffee','cheer'].includes(action) || Object.hasOwn(troupe.titles,action)) send('pal-cue',action);
+  }
   ipcMain.handle('pal-status', event => {
     if (!fromSettings(event)) throw Error('Unknown window');
     return usage();
@@ -107,11 +98,10 @@ function features({ claude, data, send, app, host, ipcMain, fromSettings, fromOv
     const next = { ...prefs };
     if (typeof patch?.linked === 'boolean') next.linked = patch.linked;
     if (typeof patch?.eco === 'boolean') next.eco = patch.eco;
-    if (claude && ['free', 'auto'].includes(patch?.plan)) next.plan = patch.plan;
+    if (host()?.kind === 'claude' && ['free', 'auto'].includes(patch?.plan)) next.plan = patch.plan;
     fs.writeFileSync(file + '.tmp', JSON.stringify(next));
     fs.renameSync(file + '.tmp', file);
     Object.assign(prefs, next);
-    if (!prefs.linked) pending = null;
     power();
     return usage();
   });
@@ -119,11 +109,12 @@ function features({ claude, data, send, app, host, ipcMain, fromSettings, fromOv
     if (fromSettings(event)) signal(action);
   });
   ipcMain.handle('pal-selection', event => {
-    if (!fromSettings(event)) throw Error('Unknown window');
+    if (!fromSettings(event) || host()?.kind === 'antigravity') return '';
     return selectedText(host()?.handle);
   });
   ipcMain.handle('pal-translate', async (event, text) => {
-    if (!fromSettings(event) || typeof text !== 'string' || !text.trim() || text.length > 4000 || sending) throw Error('Invalid request');
+    if (!fromSettings(event) || host()?.kind === 'antigravity' || typeof text !== 'string' || !text.trim() ||
+        text.length > 4000 || sending) throw Error('Invalid request');
     sending = true;
     try {
       if (!translator) {
@@ -134,11 +125,7 @@ function features({ claude, data, send, app, host, ipcMain, fromSettings, fromOv
       return await translator.translate(text);
     } finally { sending = false; }
   });
-  app.on('before-quit', () => {
-    relay.close();
-    clearInterval(watch);
-    translator?.stop();
-  });
-  return { signal, state, usage, power };
+  app.on('before-quit', () => translator?.stop());
+  return { signal, report, prefs, power, usage };
 }
 module.exports = { features };

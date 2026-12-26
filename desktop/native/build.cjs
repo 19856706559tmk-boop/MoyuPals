@@ -18,7 +18,7 @@ const references = ['UIAutomationClient', 'UIAutomationTypes', 'WindowsBase'].ma
 
 for (const [name, target, dependencies] of [
   ['ComposerBounds', 'exe', references],
-  ['FollowCodex', 'winexe', []],
+  ['MoyuPalsWatcher', 'winexe', []],
 ]) {
   if (process.argv[2] && process.argv[2] !== name) continue;
   const source = path.join(__dirname, name + '.cs');
