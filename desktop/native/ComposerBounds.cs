@@ -9,6 +9,22 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Text;
 
+internal static class EntryPoint
+{
+    // UI Automation and Electron must agree on physical pixels on mixed-DPI monitors.
+    // Set awareness before the automation class initializes its static conditions.
+    [DllImport("user32.dll")]
+    private static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+
+    [MTAThread]
+    private static void Main(string[] args)
+    {
+        try { SetProcessDpiAwarenessContext(new IntPtr(-4)); }
+        catch (EntryPointNotFoundException) { /* Earlier Windows 10 releases */ }
+        ComposerBounds.Run(args);
+    }
+}
+
 internal static class ComposerBounds
 {
     private sealed class Anchor
@@ -47,8 +63,7 @@ internal static class ComposerBounds
             new AndCondition(IsButton, Named("Close image preview", "关闭图片预览", "关闭图像预览", "關閉圖片預覽", "關閉圖像預覽", "關閉影像預覽"))));
 
     // Keep accessibility calls off the overlay's UI thread.
-    [MTAThread]
-    private static void Main(string[] args)
+    internal static void Run(string[] args)
     {
         if (args.Length == 2 && args[0] == "--selection") {
             CopySelection(new IntPtr(long.Parse(args[1], CultureInfo.InvariantCulture)));

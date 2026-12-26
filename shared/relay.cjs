@@ -1,12 +1,18 @@
 // Per-user, local-only IPC. One bounded event slot per source, no chat content.
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
+const os = require('node:os');
 const clients = ['antigravity', 'openai', 'claude'];
-const actions = new Set(['wave', 'coffee', 'cheer', 'rest']);
+const { titles } = require('./troupe.js');
+const actions = new Set(['wave', 'coffee', 'cheer', 'rest', ...Object.keys(titles)]);
 const lifetime = 30000;
 
-function createRelay(source, receive, folder = path.join(process.env.LOCALAPPDATA, 'MoyuPals', 'relay')) {
+// MSIX virtualizes AppData for processes started from packaged clients. All
+// adapters use a per-user directory in the same writable installation instead.
+const profileId = createHash('sha256').update(os.homedir().toLowerCase()).digest('hex').slice(0,16);
+const localDir = path.resolve(__dirname, '..', '.local', profileId);
+function createRelay(source, receive, folder = path.join(localDir, 'relay')) {
   if (!clients.includes(source)) throw Error('Unknown client');
   fs.mkdirSync(folder, { recursive: true });
   const started = Date.now();
@@ -20,7 +26,8 @@ function createRelay(source, receive, folder = path.join(process.env.LOCALAPPDAT
       let event;
       try {
         const file = slot(client);
-        if (fs.statSync(file).size > 400) continue;
+        const info = fs.statSync(file, { throwIfNoEntry: false });
+        if (!info || info.size > 400 || Date.now() - info.mtimeMs > lifetime) continue;
         event = JSON.parse(fs.readFileSync(file, 'utf8'));
       } catch { continue; }
       if (!event || typeof event.id !== 'string' || !actions.has(event.action) ||
@@ -34,8 +41,8 @@ function createRelay(source, receive, folder = path.join(process.env.LOCALAPPDAT
   const fallback = () => {
     watcher?.close();
     watcher = null;
-    if (!poll && !closed) {
-      poll = setInterval(check, 3000);
+    if (!closed && !poll) {
+      poll = setInterval(check, 3500);
       poll.unref();
     }
   };
@@ -54,6 +61,7 @@ function createRelay(source, receive, folder = path.join(process.env.LOCALAPPDAT
       const id = randomUUID();
       const tmp = path.join(folder, id + '.tmp');
       try {
+        if (!fs.existsSync(folder)) fs.mkdirSync(folder, { recursive: true });
         fs.writeFileSync(tmp, JSON.stringify({ id, action, at }), { flag: 'wx' });
         fs.renameSync(tmp, slot(source));
         lastSent = at;
@@ -71,4 +79,4 @@ function createRelay(source, receive, folder = path.join(process.env.LOCALAPPDAT
     },
   };
 }
-module.exports = { createRelay };
+module.exports = { createRelay, localDir };

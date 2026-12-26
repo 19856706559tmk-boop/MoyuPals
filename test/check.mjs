@@ -11,6 +11,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import usage from '../desktop/usage.cjs';
 import relay from '../shared/relay.cjs';
 import rig from '../shared/dual-mascot-rig.js';
+import troupe from '../shared/troupe.js';
 import { Translator } from '../shared/translator.mjs';
 
 const read = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -25,18 +26,50 @@ test('All three pets can appear alone or together', () => {
   }
 });
 
-test('Antigravity separates 5h and weekly, retains true 0 and drops expired or disabled readings', () => {
-  const pools = agy.groupsOf([{ displayName: 'Gemini', buckets: [
-    { window: '5h', remaining: { case: 'remainingFraction', value: 0 } },
-    { window: 'weekly', remainingFraction: 0.8 },
-    { window: '7d', remainingFraction: 0.3, disabled: true },
-    { window: '7d', remainingFraction: 0.5, resetTime: { seconds: BigInt(Math.floor(now / 1000) - 1) } },
-    { window: '7d', remainingFraction: null },
-  ] }], now);
-  assert.equal(pools.length, 1);
-  assert.equal(pools[0].five.fraction, 0);
-  assert.equal(pools[0].week.fraction, 0.8);
-  assert.equal(agy.groupsOf([{displayName:'GPT', buckets:[{remainingFraction:1}]}]).length, 0);
+test('All saved casts start with exactly three leads and preserve props and personal settings', () => {
+  for (const mascot of ['r:c1', 'r:k1', 'r:d1', 'quad-minis', 'off']) {
+    for (const habitat of ['auto', 'lamp', 'hourglass', 'cactus', 'hidden']) {
+      const old = {mascot, minis:['shades'], habitat, behavior:{restMinutes:3}, positions:{cat:.75}};
+      const next = troupe.opening(old);
+      assert.deepEqual(rig.parseMascotSpec(next.mascot), {c:1,k:1,d:1,w:0,minis:false});
+      assert.deepEqual(next.minis, []);
+      assert.equal(next.habitat, habitat);
+      assert.equal(next.behavior.restMinutes, 3);
+      assert.equal(next.positions.cat, .75);
+      assert.equal(old.mascot, mascot);
+    }
+  }
+  assert.equal(JSON.parse(read('../antigravity/config.default.json')).mascot, troupe.roster);
+});
+
+test('Six trio scenes have three coordinated parts and draw their props within the stage', () => {
+  const actors = { cat:{x:320}, clawd:{x:530}, dragon:{x:60} };
+  assert.equal(Object.keys(troupe.titles).length,6);
+  assert.equal(troupe.plan('band', {cat:actors.cat}),null);
+  for (const key of Object.keys(troupe.titles)) {
+    const plan = troupe.plan(key,actors);
+    assert.equal(plan.order.length,3);
+    assert.equal(plan.beats[0][0],0);
+    if (key === 'fish') assert.equal(plan.order[2],'cat');
+    const xs = plan.order.map(id=>actors[id].x);
+    const points = new Set();
+    const fake = {fillRect(x,y,w,h) {
+      assert.ok(x >= 0 && x+w <= 600 && y >= 0 && y+h <= 160);
+      points.add(x+','+y);
+    }};
+    let prev = -1;
+    for (const [at,...poses] of plan.beats) {
+      assert.ok(at > prev && at < plan.duration);
+      prev = at;
+      assert.equal(poses.length,3);
+      for (const [i,pose] of poses.entries()) {
+        const frame = rig.buildClipLayers(plan.order[i],pose,1);
+        assert.ok(frame);
+      }
+    }
+    for (let ms=0;ms<plan.duration;ms+=50) troupe.paint(fake,key,ms,xs,155);
+    assert.ok(points.size>100,key);
+  }
 });
 
 test('Missing context is unknown. Never invent a maximum for a real token count', () => {
@@ -103,10 +136,10 @@ test('Relay only sends typed gestures, drops duplicate events and never reflects
     const timeout = setTimeout(() => bus.emit('error', Error('Relay timeout')), 5500);
     const next = once(bus,'received');
     assert.equal(src.publish('arbitrary text'),false);
-    assert.equal(src.publish('wave'),true);
+    assert.equal(src.publish('fireworks'),true);
     const [evt] = await next.finally(() => clearTimeout(timeout));
     assert.equal(evt.source,'openai');
-    assert.equal(evt.action,'wave');
+    assert.equal(evt.action,'fireworks');
     assert.equal(src.publish('wave'),false);
     await delay(220);
     assert.equal(events.length,1);
@@ -120,41 +153,50 @@ test('Relay only sends typed gestures, drops duplicate events and never reflects
   }
 });
 
-test('Unchanged English fragments do not cause repeated translation or DOM churn', async () => {
-  const observers = [];
-  let calls = 0, insertions = 0, flow, note;
-  const body = {
-    isConnected: true, offsetHeight: 12, getClientRects: () => [1], matches: () => false,
-    cloneNode: () => ({ textContent: 'README.md', querySelectorAll: () => [] }),
-    after(n) { insertions++; n.isConnected = true; note = n; },
-  };
-  const button = { isConnected: true, getAttribute: () => 'true', nextElementSibling: body };
-  const scope = { contains: () => true, querySelectorAll: () => [button] };
-  const sandbox = {
-    Star: {}, document: { hidden: false, addEventListener() {}, removeEventListener() {},
-      createElement: () => ({ setAttribute(){}, remove(){this.isConnected = false;} }) },
-    IntersectionObserver: class { constructor(f) { this.seen = f; }
-      observe(target){ this.seen([{target, isIntersecting:true}]); } unobserve(){} disconnect(){} },
-    MutationObserver: class { constructor(f) { observers.push(f); } observe(){} disconnect(){} },
-    setTimeout, clearTimeout,
-  };
-  vm.runInNewContext(read('../antigravity/runtime/thought.js'), sandbox);
-  flow = sandbox.Star.thoughts(msg => {
-    calls++;
-    queueMicrotask(() => flow.receive({id:msg.id, translation:msg.text}));
-    return true;
-  });
-  try {
-    flow.sync(scope,true);
-    await delay(500);
-    assert.equal(calls,1);
-    assert.equal(note.isConnected,false);
-    observers[0]([{target:{matches:()=>true}}]);
-    await delay(800);
-    assert.equal(insertions,1);
-    assert.equal(note.isConnected,false);
-    assert.equal(calls,1);
-  } finally {flow.destroy();}
+test('Context follows the active conversation and requires no external meter or quota service', () => {
+  const info={cascadeId:'first', card:{closest:()=>null}, getStore:()=>({getState:()=>({
+    trajectorySummaries:{summaries:{first:{contextWindowUsage:{estimatedTokensUsed:7,maxContextTokens:100}}}},
+  })})};
+  ctx.document = {querySelector:()=>null};
+  const monitor=agy.monitor();
+  assert.equal(monitor.read(info).ratio,.07);
+  assert.equal(monitor.read({...info,cascadeId:'second'}),null);
+  assert.equal(monitor.read({...info,cascadeId:''}),null);
+  monitor.dispose();
+});
+
+test('Composer yields to a visible existing meter and mounts exactly once when it disappears', () => {
+  const element = () => ({style:{setProperty(){}},classList:{toggle(){}},dataset:{},setAttribute(){},
+    attachShadow(){return element();},append(child){child.parentElement=this;child.isConnected=true;},
+    remove(){this.isConnected=false;this.parentElement=null;},getBoundingClientRect(){return {left:0, top:80}}});
+  const existing={offsetWidth:42,offsetHeight:18};
+  const box=element();
+  let mounts=0;
+  box.querySelector=()=>existing;
+  const append=box.append;
+  box.append=child=>{mounts++;append.call(box,child);};
+  const card=element();
+  card.isConnected=true;
+  card.closest=key=>key.includes('agent-input-box')?box:card;
+  const env={Star:{},document:{createElement:element,documentElement:{getAttribute:()=>null},querySelector:()=>null},
+    ResizeObserver:class {observe(){} unobserve(){} disconnect(){}},getComputedStyle:()=>({visibility:'visible'})};
+  vm.runInNewContext(read('../antigravity/runtime/dashboard.js'),env);
+  const ui=env.Star.dashboard({panelCss:''});
+  const info={card,stage:element(),cascadeId:'chat'};
+  ui.setCard(info);
+  assert.equal(ui.visible(),false);
+  existing.offsetWidth=0;
+  ui.setCard(info);
+  ui.render({ratio:.07,used:7,max:100,source:'test'});
+  assert.equal(ui.visible(),true);
+  assert.equal(mounts,1);
+  existing.offsetWidth=42;
+  ui.setCard(info);
+  assert.equal(ui.visible(),false);
+  existing.offsetWidth=0;
+  ui.setCard({...info,cascadeId:''});
+  assert.equal(ui.visible(),false);
+  ui.destroy();
 });
 
 if (fs.existsSync(new URL('../shared/runtime.json',import.meta.url))) {

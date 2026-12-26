@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { Script } from 'node:vm';
 import { CdpSession } from './cdp.mjs';
-import { Translator } from '../../../shared/translator.mjs';
+import troupe from '../../../shared/troupe.js';
 import { createRelay } from '../../../shared/relay.cjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -14,9 +14,8 @@ const portFile = path.join(process.env.APPDATA, 'Antigravity', 'DevToolsActivePo
 const binding = '__moyuPalsMessage';
 const read = filename => fs.readFileSync(path.join(root, filename), 'utf8').replace(/^\uFEFF/, '');
 const manifest = JSON.parse(read('plugin.json'));
-const translator = new Translator(process.argv[2] || 'python.exe');
 const clients = new Map();
-const defaults = { translate: true, eco: true, meter: 'auto', linked: true };
+const defaults = { eco: true, linked: true };
 let stopping = false;
 let timer;
 fs.mkdirSync(data, { recursive: true });
@@ -50,20 +49,18 @@ function save(filename, value) {
 
 function validatePrefs(value) {
   return {
-    translate: value?.translate !== false,
     linked: value?.linked !== false,
     eco: value?.eco !== false,
-    meter: ['auto', 'always', 'menu'].includes(value?.meter) ? value.meter : 'auto',
   };
 }
 
 let prefs = validatePrefs(load('settings', defaults));
-let pets = load('pets', JSON.parse(read('config.default.json')));
+let pets = troupe.opening(load('pets', JSON.parse(read('config.default.json'))));
 
 function compileClient() {
-  const sources = ['../shared/dual-mascot-rig.js', 'runtime/companion-ui.js', 'runtime/host-antigravity.js',
-    'runtime/usage.js', 'runtime/thought.js', 'runtime/dashboard.js', 'runtime/start.js'].map(read);
-  const [rig, ...scripts] = sources;
+  const sources = ['../shared/troupe.js', '../shared/dual-mascot-rig.js', 'runtime/companion-ui.js',
+    'runtime/host-antigravity.js', 'runtime/usage.js', 'runtime/dashboard.js', 'runtime/start.js'].map(read);
+  const [shows, rig, ...scripts] = sources;
   const css = read('runtime/companion.css');
   const panelCss = read('runtime/dashboard.css');
   const hash = createHash('sha256').update([...sources, css, panelCss].join('\0')).digest('hex').slice(0, 16);
@@ -72,6 +69,9 @@ function compileClient() {
     'if (window !== window.top || !document.body) return false;',
     'window.__moyuPals?.destroy();',
     'const Star = {};',
+    'const troupe = { exports: {} };',
+    '(function(module) {', shows, '})(troupe);',
+    'opts.troupe = troupe.exports;',
     'const rig = { exports: {} };',
     '(function(module, exports){', rig, '})(rig, rig.exports);',
     'opts.rigMod = rig.exports;',
@@ -138,27 +138,19 @@ async function handleMessage(entry, event) {
   try {
     if (msg.action === 'signal' && prefs.linked) {
       relay.publish(msg.cue);
-    } else if (msg.action === 'translate' && Number.isSafeInteger(msg.id)) {
-      if (!prefs.translate) return reply({ id: msg.id, error: '思考翻译已关闭' });
-      const translation = await translator.translate(msg.text, valid);
-      await reply({ id: msg.id, translation });
     } else if (msg.action === 'settings') {
       const next = validatePrefs(msg.value);
       save('settings', next);
       prefs = next;
-      if (!prefs.translate) translator.stop();
       await broadcast(entry, 'settings', prefs);
     } else if (msg.action === 'pets' && typeof msg.value?.mascot === 'string' && msg.value.mascot.length < 64) {
-      save('pets', msg.value);
+      save('pets', troupe.opening(msg.value));
       pets = msg.value;
       await broadcast(entry, 'pets', pets);
     }
   } catch {
-    if (msg.action === 'translate') await reply({ id: msg.id, error: '本机翻译暂不可用' });
-    else {
-      log('Unable to save preferences');
-      await reply({ error: '保存失败，请检查摸鱼搭子目录的写入权限' });
-    }
+    log('Unable to save preferences');
+    await reply({ error: '保存失败，请检查摸鱼搭子目录的写入权限' });
   }
 }
 
@@ -177,7 +169,7 @@ async function mount(entry) {
     entry.mounted = false;
     entry.context = context;
     entry.key = randomUUID();
-    const opts = { codeHash: client.hash, version: manifest.version, prefs, initialConfig: pets, key: entry.key };
+    const opts = { codeHash: client.hash, version: manifest.version, prefs, initialConfig: troupe.opening(pets), key: entry.key };
     const ok = await session.evaluate(client.program + '(' + JSON.stringify(opts) + ')', 8000, context);
     if (ok && entry.context === context) {
       entry.mounted = true;
@@ -256,7 +248,6 @@ async function stop() {
   stopping = true;
   relay.close();
   clearTimeout(timer);
-  translator.stop();
   await Promise.allSettled(Array.from(clients.values(), async entry => {
     clearTimeout(entry.retry);
     const { session, mounted, context } = entry;

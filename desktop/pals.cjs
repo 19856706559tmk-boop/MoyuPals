@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { createRelay } = require('../shared/relay.cjs');
+const troupe = require('../shared/troupe.js');
 const { readSmall, makeMonitor } = require('./usage.cjs');
 
 function selectedText(handle) {
@@ -14,7 +15,7 @@ function selectedText(handle) {
   });
 }
 
-function features({ claude, data, send, app, host, ipcMain, fromSettings, fromOverlay, openSettings }) {
+function features({ claude, data, send, app, host, ipcMain, fromSettings, fromOverlay, openSettings, resetCast }) {
   const file = path.join(data, 'options.json');
   const config = readSmall(file);
   const prefs = { linked: config?.linked !== false, eco: config?.eco !== false,
@@ -39,7 +40,7 @@ function features({ claude, data, send, app, host, ipcMain, fromSettings, fromOv
     pending = null;
   }
   function signal(action) {
-    if (!['wave', 'coffee', 'cheer'].includes(action)) return;
+    if (!['wave', 'coffee', 'cheer'].includes(action) && !Object.hasOwn(troupe.titles, action)) return;
     send('pal-cue', action);
     if (prefs.linked) relay.publish(action);
   }
@@ -62,6 +63,7 @@ function features({ claude, data, send, app, host, ipcMain, fromSettings, fromOv
     }
     if (!probe || typeof probe.busy !== 'boolean') return;
     if (mode !== probe.mode) {
+      if (!claude && ['codex', 'chatgpt'].includes(mode) && ['codex', 'chatgpt'].includes(probe.mode)) resetCast();
       mode = probe.mode;
       busy = null;
       warned = false;

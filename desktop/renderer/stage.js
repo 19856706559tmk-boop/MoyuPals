@@ -6,7 +6,7 @@ function createStage(element) {
   let config = { mascot: 'off', minis: [], pot: null, presentation: {}, positions: {}, stacks: {} };
   let draft = null;
   let active = true, eco = true;
-  const mountOptions = { camp: 'gpt', keepTowerSilhouettes: true, prismTower: true, freeRoam: true,
+  const mountOptions = { camp: 'gpt', troupe: globalThis.MoyuTroupe, keepTowerSilhouettes: true, prismTower: true, freeRoam: true,
     retainFrameWhenHidden: true, eco: () => eco, background: () => !active };
   companion.onPower(state => {
     active = state.active;
@@ -64,6 +64,11 @@ function createStage(element) {
   function positionHabitat() {
     const prop = element.querySelector(propSelector);
     if (!rig || !prop || drag || element.clientWidth < 32) return;
+    if (config.habitat === 'hidden') {
+      delete mountOptions.roamLeft;
+      rig.refreshPlacement();
+      return;
+    }
     const width = element.clientWidth;
     const bottom = Math.max(0, Math.min(element.clientHeight - 30, habitatPosition?.bottom ?? 2));
     const cx = Math.max(14, Math.min(width - 14, habitatCenter(width)));

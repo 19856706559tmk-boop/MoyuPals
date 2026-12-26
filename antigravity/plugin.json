@@ -1,7 +1,7 @@
 {
   "name": "moyupals",
   "displayName": "摸鱼搭子 · MoyuPals",
-  "description": "输入框像素伙伴、本机英文思考翻译、5 小时与每周额度、当前会话上下文监控。Alt+Shift+J 打开面板。",
-  "version": "1.0.0",
+  "description": "输入框上方的三只像素搭子和下方的当前会话上下文占用。右键切换摆件和互动。",
+  "version": "1.1.0",
   "logo": "assets/logo.svg"
 }

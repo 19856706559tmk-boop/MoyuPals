@@ -1,17 +1,4 @@
-/* 摸鱼搭子 · 2026-12-25. Bilingual text alongside Pixel Companion. */
-.star-zh {
-  color: inherit;
-  font-size: .98em;
-  line-height: 1.7;
-  padding: 2px 0 2px 11px;
-  margin: 6px 0 10px 2px;
-  border-inline-start: 2px solid #a086ee;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-.star-zh button { color: inherit; font: inherit; margin-left: 10px; text-decoration: underline; cursor: pointer; }
-[data-moyupals][hidden] { display: none !important; }
+/* 摸鱼搭子 · 2026-12-26. Composer and pixel stage. */
 
 [data-ag-pc-anchor="composer"] {
   position: relative !important;

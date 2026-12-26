@@ -107,17 +107,17 @@ function Set-MoyuLauncher([string]$Name,[bool]$Enabled) {
 }
 
 if (!$Uninstall) {
-    $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $node = (Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     if ([version]((& $node --version).TrimStart('v')) -lt [version]'22.12.0') {throw '需要 Node.js 22.12 或更新版本'}
-    $modelArgs = @()
-    if ($TranslationPackage) { $modelArgs += (Resolve-Path -LiteralPath $TranslationPackage).ProviderPath }
-    & $python -I -B -X utf8 (Join-Path $shared 'prepare.py') @modelArgs
-    if ($LASTEXITCODE) {throw '本机翻译组件未就绪'}
-    $sample = '"Checking the source code."' | & $python -I -B -X utf8 (Join-Path $shared 'worker.py')
-    if ($LASTEXITCODE -or ($sample | ConvertFrom-Json).translation -notmatch '[\u4e00-\u9fff]') {throw '本机翻译自检失败'}
-    Write-MoyuJson (Join-Path $shared 'runtime.json') @{python=$python}
     if ($Client -contains 'OpenAI' -or $Client -contains 'Claude') {
+        $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+        $modelArgs = @()
+        if ($TranslationPackage) { $modelArgs += (Resolve-Path -LiteralPath $TranslationPackage).ProviderPath }
+        & $python -I -B -X utf8 (Join-Path $shared 'prepare.py') @modelArgs
+        if ($LASTEXITCODE) {throw '本机翻译组件未就绪'}
+        $sample = '"Checking the source code."' | & $python -I -B -X utf8 (Join-Path $shared 'worker.py')
+        if ($LASTEXITCODE -or ($sample | ConvertFrom-Json).translation -notmatch '[\u4e00-\u9fff]') {throw '本机翻译自检失败'}
+        Write-MoyuJson (Join-Path $shared 'runtime.json') @{python=$python}
         Push-Location -LiteralPath $desktop
         try {
             $ver = (Get-Content package.json -Raw | ConvertFrom-Json).dependencies

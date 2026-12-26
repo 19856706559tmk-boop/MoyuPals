@@ -94,17 +94,14 @@ if ($Uninstall) {
 }
 
 $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
-$python = (Get-Command python.exe -CommandType Application | Select-Object -First 1).Source
 & $node $main --check
 if ($LASTEXITCODE) {throw '前端检查失败'}
-$sample = '"Checking the source code."' | & $python -I -B -X utf8 (Join-Path $root '..\shared\worker.py')
-if ($LASTEXITCODE -or ($sample | ConvertFrom-Json).translation -notmatch '[\u4e00-\u9fff]') {throw '离线翻译自检失败'}
 $sidecar = [ordered]@{
     command = $node
-    args = @($main,$python)
+    args = @($main)
     restart_policy = 'always'
     display_name = '摸鱼搭子 · MoyuPals'
-    description = '像素伙伴、本机翻译及用量面板'
+    description = '三宠互动和当前会话上下文占用'
     has_web_ui = $false
 }
 New-Item -ItemType Directory -Force -Path $entry | Out-Null

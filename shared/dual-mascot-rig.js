@@ -1,4 +1,5 @@
 // Pixel Companion Unified Mascot Engine — Copyright (C) 2026 CryingCamel (GPL-3.0-only)
+// MoyuPals · 2026-12-26. Three-actor scenes, optional habitat and shared motion clock.
 // Derived from RMvdesi/obsidian-prism; 60fps motion & zero-lag drag improvements: NandaNg314 (see NOTICE).
 (function (root, factory) {
   const api = factory();
@@ -1662,6 +1663,12 @@
     let lastActivityAt = nowMs();
     let lastHandoffAt = 0;
     let duetUntil = 0;
+    const troupe = options.troupe;
+    const showNames = Object.keys(troupe?.titles || {});
+    let scene = null;
+    let previousShow = '';
+    let nextShow = nowMs() + 1600;
+    let cueSerial = 0;
     let lastCrabStepTick = -1;
     const pairCooldowns = new Map();
     const canTriggerPair = (key, now, cdMs) => {
@@ -1757,7 +1764,7 @@
     habitatCanvas.setAttribute('aria-hidden', 'true');
     if (habitatCanvas.style) Object.assign(habitatCanvas.style, { position: 'absolute', right: '10px', bottom: '2px', width: '24px', height: '30px', pointerEvents: 'none', zIndex: '14', imageRendering: 'pixelated' });
     hostEl.appendChild(habitatCanvas);
-    let habitatPreview = 'auto';
+    let habitatPreview = options.habitat || 'auto';
     let scheduleWatchUntil = 0;
     let lastHabitatKey = '';
     const resolveHabitatMode = () => {
@@ -1769,6 +1776,16 @@
     const renderHabitatProp = (force = false) => {
       if (isVramSleepState()) return;
       const mode = resolveHabitatMode();
+      if (mode === 'hidden') {
+        if (lastHabitatKey !== 'hidden') {
+          habitatCanvas.style.display = 'none';
+          habitatCanvas.width = habitatCanvas.height = 0;
+          habitatCanvas.setAttribute('data-habitat-mode', 'hidden');
+          lastHabitatKey = 'hidden';
+        }
+        return;
+      }
+      if (habitatCanvas.style.display === 'none') habitatCanvas.style.display = '';
       const key = `${mode}:${dpr}`;
       if (!force && key === lastHabitatKey && habitatCanvas.width > 0 && habitatCanvas.height > 0) return;
       lastHabitatKey = key;
@@ -2936,10 +2953,10 @@
       return true;
     };
 
-    // 舞台棱镜像素星屑渲染器（无粒子时自动缩回 0×0 释放 GPU 显存纹理，30fps 限流降耗）
+    // Reuse the spark layer for travelling props. Release its backing store when idle.
     let lastChromaFxAt = 0;
     const stepAndPaintChromaFx = (force = false) => {
-      if (!chromaSparks.length) {
+      if (!chromaSparks.length && !scene) {
         if (!fxCanvasCleared || fxCanvas.width || fxCanvas.height) releaseFxCanvas();
         return;
       }
@@ -2972,7 +2989,10 @@
         ctx.fillStyle = sp.life % 3 === 1 ? '#FFFFFF' : sp.color;
         ctx.fillRect(round(sp.x / PX) * PX, round((hCss - 8 + sp.y) / PX) * PX, sp.size, sp.size);
       }
-      if (!chromaSparks.length) releaseFxCanvas();
+      if (scene) {
+        const xs = scene.order.map(id => getEntWorldCx(actors[id]));
+        troupe.paint(ctx, scene.key, fxNow - scene.start, xs, hCss - 4);
+      } else if (!chromaSparks.length) releaseFxCanvas();
     };
 
     const rainbowActive = (now = nowMs()) => {
@@ -3640,6 +3660,7 @@
 
     // 减少动态开启：中止抛掷/巡逻/序列与星屑，回到静态待机
     function freezeMotion() {
+      endShow();
       chromaSparks.length = 0;
       releaseFxCanvas();
       for (const a of activeMainActors()) {
@@ -3787,6 +3808,78 @@
       miniCrabs.some((m) => m.dragging || m.stackedOn || m.leap?.towerFlight);
 
     let duetSerial = 0;
+
+    function endShow() {
+      if (!scene) return;
+      for (const id of scene.order) {
+        const actor = actors[id];
+        if (actor && actor.showClip === actor.overrideUntil) actor.overrideUntil = 0;
+      }
+      scene = null;
+      if (!chromaSparks.length) releaseFxCanvas();
+    }
+
+    function advanceShow(now) {
+      const elapsed = now - scene.start;
+      if (elapsed >= scene.duration || reducedMotion || options.editingLayout || yieldMode !== 'none' ||
+          scene.order.some(id => !actors[id] || actors[id].dragging || actors[id].stackedOn)) {
+        endShow();
+        return;
+      }
+      let next = scene.index;
+      while (next + 1 < scene.beats.length && scene.beats[next + 1][0] <= elapsed) next++;
+      if (scene.index === next) return;
+      scene.index = next;
+      const beat = scene.beats[next];
+      const duration = (scene.beats[next + 1]?.[0] ?? scene.duration) - elapsed + TICK;
+      for (const [i, id] of scene.order.entries()) {
+        const actor = actors[id];
+        const peer = actors[scene.order[i === 2 ? 1 : i + 1]];
+        const face = faceToward(actor, peer);
+        startClip(actor, beat[i + 1], duration, { face, mirror: face === 'left', param: 1 });
+        actor.showClip = actor.overrideUntil;
+      }
+    }
+
+    function beginShow(key, now) {
+      if (!troupe || disposed || reducedMotion || options.editingLayout || yieldMode !== 'none') return false;
+      const plan = troupe.plan(key, actors);
+      if (!plan || plan.order.some(id => !activeIds.includes(id) || actors[id].dragging)) return false;
+      endShow();
+      cueSerial++;
+      duetSerial++;
+      markActivity();
+      for (const id of plan.order) {
+        const actor = actors[id];
+        routes.delete(id);
+        actor.previewUntil = actor.symUntil = 0;
+        actor.seq = actor.seqThen = null;
+      }
+      scene = { ...plan, start: now };
+      previousShow = key;
+      duetUntil = now + plan.duration;
+      nextRoam = max(nextRoam, duetUntil + 600);
+      nextWalk = max(nextWalk, duetUntil + 500);
+      nextShow = duetUntil + rand(21000, 36000);
+      recordInteraction('trio', key, now);
+      advanceShow(now);
+      renderAllFrames(now);
+      syncMotionRaf();
+      return true;
+    }
+
+    function tryAutoShow(now) {
+      if (!showNames.length || now < nextShow || scene || duetUntil > now || stageBusy() || isWindowBlurred()) return false;
+      nextShow = now + 1800;
+      if (readBehavior().weights.theater <= 0 || !troupe.members.every(id => activeIds.includes(id))) return false;
+      if (troupe.members.some(id => {
+        const actor = actors[id];
+        return actor.ballisticActive || actor.leap || actor.y !== 0 || roamIdle(actor) !== 'auto' ||
+          actor.snackUntil > now || actor.previewUntil > now;
+      })) return false;
+      return beginShow(pickRoam(showNames.filter(name => name !== previousShow)), now);
+    }
+
     const THEATER_SCRIPTS = {
       lookNod: (ctx) => {
         const mains = ctx.mains;
@@ -3841,6 +3934,7 @@
     };
 
     const runDuet = (name, mains = activeMainActors()) => {
+      endShow();
       const now = nowMs();
       if (!mains.length) {
         if (miniPileEnabled) { crabsWave(); renderAllFrames(now); }
@@ -4665,6 +4759,7 @@
           }
           cachedLift = freeRoam ? maxLift(ent) : 180;
           ent.ballisticActive = false;
+          endShow();
           ent.dragging = true;
           ent.rot = 0;
           syncDirectMotionDomAttr(ent, domNode);
@@ -4931,6 +5026,7 @@
     function movingNow(now) {
       if (disposed || parked || dozing || reducedMotion || isDocHidden() || isEcoBackground() || isHostDetached() || isHostSleeping() || isPpOpen()) return false;
       if (rootMascotDragAttr || options.isPropDragging?.()) return false;
+      if (scene) return true;
       for (const route of routes.values()) if (!(route.pauseUntil > now)) return true;
       return allActiveEnts().some((ent) => ent.leap);
     }
@@ -5019,7 +5115,7 @@
       const mains = activeMainActors();
       mains.forEach((a, i) => {
         const go = () => {
-          if (!dozing && actors[a.id] === a && !a.ballisticActive && !a.dragging) {
+          if (!scene && !dozing && actors[a.id] === a && !a.ballisticActive && !a.dragging) {
             startClip(a, a.kind === 'whale' ? 'whaleSpout' : 'stretch', a.kind === 'whale' ? 1200 : 1100);
           }
         };
@@ -5059,6 +5155,7 @@
     }
 
     function finishHome(now, edit = false) {
+      endShow();
       syncLayoutWidth();
       routes.clear();
       towerTransfer = null;
@@ -5083,6 +5180,7 @@
     }
 
     function returnHome() {
+      endShow();
       if (cyclePhase === 'return') return;
       if (cyclePhase === 'rest') { options.onReturnHome?.(); return; }
       const now = nowMs();
@@ -5507,6 +5605,10 @@
     }
 
     function advanceCycle(now, motionOnly = false) {
+      if (scene) {
+        if (!motionOnly) advanceShow(now);
+        if (scene) return;
+      }
       const entities = allActiveEnts();
       const sampleMotion = motionOnly || !motionRafId;
       const airborne = sampleMotion ? advanceCompanionJumps(entities, now) : entities.filter((ent) => ent.leap?.towerFlight);
@@ -5550,6 +5652,7 @@
       }
 
       if (motionOnly) { followWalkRoutes(now, width); return; }
+      if (!towerTransfer && !airborne.length && tryAutoShow(now)) return;
       if (towerTransfer) {
         if (now >= towerTransfer.nextAt) {
           if (!launchTowerBatch(towerTransfer, now)) towerTransfer = null;
@@ -5574,6 +5677,7 @@
 
     // 进入打盹：先打哈欠（错峰 0.4s），哈欠结束后由 resolvePoseFor 接管为 sleep 并拉宽至 400ms
     function startDoze(skipYawn) {
+      endShow();
       if (dozing) return;
       dozing = true;
       for (const a of activeMainActors()) {
@@ -6098,8 +6202,10 @@
     };
 
     syncPeekInteractivity();
-    if (freeRoam) finishHome(nowMs(), options.editingLayout === true);
-    else {
+    if (freeRoam) {
+      finishHome(nowMs(), options.editingLayout === true);
+      if (troupe && !reducedMotion && !options.editingLayout) startRoam(nowMs());
+    } else {
       renderAllFrames();
       syncHeartbeat();
     }
@@ -6162,6 +6268,7 @@
         const cur = [popoverRightWidth, camp, streaming, streamTier, hasError, yieldMode, leapOffsetY, miniPileEnabled, quadEnabled, orchestrator, reducedMotion, mascotSpec];
         if (cur.every((v, i) => v === prev[i])) return;
 
+        if (mascotSpec !== prev[11] || yieldMode !== 'none' || hasError || camp !== prev[1] || (streaming && !prev[2])) endShow();
         if (mascotSpec !== prev[11] || quadEnabled !== prev[8]) {
           const domChanged = syncRosterActors();
           if (domChanged) {
@@ -6260,7 +6367,18 @@
         renderAllFrames();
       },
       teamCue(action) {
-        if (disposed || options.editingLayout || !['wave', 'coffee', 'cheer', 'rest'].includes(action)) return;
+        if (disposed || options.editingLayout || reducedMotion) return;
+        if (showNames.includes(action)) {
+          if (!troupe.members.every(id => activeIds.includes(id))) return;
+          if (allActiveEnts().some(e => e.dragging)) return;
+          if (towerTransfer || allActiveEnts().some(e => e.leap || e.stackedOn || e.ballisticActive)) this.triggerDemo('unstack');
+          beginShow(action, nowMs());
+          return;
+        }
+        if (!['wave', 'coffee', 'cheer', 'rest'].includes(action)) return;
+        endShow();
+        const serial = ++cueSerial;
+        nextShow = max(nextShow, nowMs() + 5000);
         if (action === 'rest') { this.triggerDemo('doze'); return; }
         markActivity();
         const members = allActiveEnts().filter(a => !a.dragging).sort((a, b) => getEntWorldCx(a) - getEntWorldCx(b));
@@ -6268,7 +6386,7 @@
         recordInteraction('team-' + action, members.map(a => a.id).join(','), cue);
         members.forEach((member, index) => {
           later(index * 210, () => {
-            if (disposed || member.dragging || getEnt(member.id) !== member || options.editingLayout) return;
+            if (serial !== cueSerial || disposed || member.dragging || getEnt(member.id) !== member || options.editingLayout) return;
             const pose = isMiniEnt(member) ? 'wave' :
               action === 'coffee' ? 'coffee' : action === 'cheer' ? 'cheerSticks' : 'wave';
             this.performCharacter(member.id, pose);
@@ -6276,6 +6394,7 @@
         });
       },
       performCharacter(id, action) {
+        endShow();
         const ent = getEnt(id);
         if (!ent || ent.dragging) return;
         routes.delete(id);
@@ -6345,6 +6464,7 @@
         return triggerObstacleEncounter(moverId, obstacleId, forcedAction);
       },
       triggerDemo(kind) {
+        endShow();
         const now = nowMs(), leader = leaderActor(), partner = partnerActor();
         inspectState = null;
         const stageObs = (mode) => {
@@ -6477,7 +6597,7 @@
         return target ? feedActor(target, item) : false;
       },
       setHabitatPreview(mode = 'auto') {
-        habitatPreview = ['auto', 'cactus', 'lamp', 'hourglass'].includes(mode) ? mode : 'auto';
+        habitatPreview = ['auto', 'cactus', 'lamp', 'hourglass', 'hidden'].includes(mode) ? mode : 'auto';
         renderHabitatProp(true);
         return resolveHabitatMode();
       },
@@ -6563,6 +6683,7 @@
             domTransformSkips: perfStats.domTransformSkips,
           },
           lastInteraction: { ...lastInteraction },
+          scene: scene && { key: scene.key, beat: scene.index },
           minis: miniCrabs.map((mc) => ({
             id: mc.id,
             act: mc.act && tickIdx >= mc.act.start ? mc.act.type : null,

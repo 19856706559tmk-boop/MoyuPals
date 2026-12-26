@@ -137,3 +137,8 @@ Argos Translate English → Chinese 1.9 is installed separately at setup.
 OPUS-MT by Jörg Tiedemann and Santhosh Thottingal (2020), CC BY 4.0.
 https://argos-net.com/v1/translate-en_zh-1_9.argosmodel
 https://creativecommons.org/licenses/by/4.0/
+
+MoyuPals 1.1.0, 2026-12-26. Added the three-character choreography and
+moving props, unified the launch cast, made the habitat optional, improved
+mixed-DPI placement and isolated the Antigravity context readout. The
+Antigravity adapter no longer loads the translation or quota modules.

@@ -8,6 +8,9 @@ const { clientTheme, clientFrame, foregroundClientRect, findClientWindow, isClie
 const { trackComposer } = require('./composer.cjs');
 const { companionBounds, localObstacle, startDrop, dropFrame, sameRect, projectComposer } = require('./layout.cjs');
 const rigFile = path.resolve(__dirname, '..', 'shared', 'dual-mascot-rig.js');
+const troupe = require('../shared/troupe.js');
+const { localDir } = require('../shared/relay.cjs');
+const troupeFile = path.resolve(__dirname, '..', 'shared', 'troupe.js');
 const claude = process.argv.includes('--claude');
 let pals;
 const { encodeMascotSpec, parseMascotSpec } = require(rigFile);
@@ -23,7 +26,7 @@ const poseChoices = { auto: '自动', idle: '站立', sleep: '睡脸', peek: '�
 const miniPoseChoices = { auto: '自动', idle: '站立', walkB: '迈步', trick: '招手' };
 const symbolChoices = { original: '角色原有特效', random: '随机', heart: '爱心', spark: '星芒', note: '音符' };
 const rainbowChoices = { random: '随机', on: '始终开启', off: '关闭' };
-const habitatChoices = { auto: '自动', cactus: '仙人掌', lamp: '小台灯', hourglass: '沙漏' };
+const habitatChoices = { auto: '自动', cactus: '仙人掌', lamp: '小台灯', hourglass: '沙漏', hidden: '隐藏摆件' };
 const motionModes = { auto: '随机动作', still: '安静待着' };
 const miniMotions = { ...motionModes, walk: '散步', wave: '原地招手' };
 const motionGroups = [
@@ -41,7 +44,7 @@ const signatureMotions = {
 const sharedMotions = Object.assign({}, ...motionGroups.map(({ choices }) => choices));
 const actorDefaults = { appearance: 'original', effect: true, pose: 'auto', idle: 'auto', symbol: 'random' };
 const solo = claude ? 'r:c1' : 'r:d1';
-const defaults = { mascot: solo, minis: [], pot: null, habitat: 'auto', rainbow: 'off', behavior: normalizeBehavior(), presentation: {}, positions: {}, stacks: {} };
+const defaults = { mascot: troupe.roster, minis: [], pot: null, habitat: 'hourglass', rainbow: 'off', behavior: normalizeBehavior(), presentation: {}, positions: {}, stacks: {} };
 
 function allowed(choices, value, fallback) {
   return typeof value === 'string' && Object.hasOwn(choices, value) ? value : fallback;
@@ -52,6 +55,7 @@ const hostWindow = hostArgument && BigInt(hostArgument.split('=')[1]);
 
 app.setName(claude ? 'MoyuPals Claude' : 'MoyuPals OpenAI');
 const profile = path.join(app.getPath('appData'), 'MoyuPals', claude ? 'Claude' : 'OpenAI');
+const settingsDir = path.join(localDir, claude ? 'Claude' : 'OpenAI');
 fs.mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 protocol.registerSchemesAsPrivileged([
@@ -153,14 +157,14 @@ function readConfig() {
     if (error instanceof SyntaxError) return normalizeConfig();
     if (error.code !== 'ENOENT') throw error;
   }
-  const next = normalizeConfig(stored);
-  if (!stored?.behavior) writeConfig({ ...(stored ?? next), behavior: next.behavior });
+  const next = normalizeConfig(troupe.opening(stored));
+  if (!stored?.behavior || stored.mascot !== next.mascot || stored.minis?.length) writeConfig(next);
   return next;
 }
 
 function setConfig(patch) {
   const next = normalizeConfig({ ...config, ...patch });
-  writeConfig(next);
+  writeConfig(troupe.opening(next));
   config = next;
   send('config', config);
   return config;
@@ -332,9 +336,9 @@ function openCompanionMenu(id, x, y, context) {
     },
   });
   const rosterMenu = {
-    label: '登场伙伴',
+    label: '本次登场',
     submenu: [
-      { label: '三位搭子', click: () => setConfig({ mascot: 'r:c1,k1,d1', minis: [], stacks: {} }) },
+      { label: '三位搭子', click: () => setConfig({ mascot: troupe.roster, minis: [], stacks: {} }) },
       { label: claude ? '仅小螃蟹' : '仅白龙', click: () => setConfig({ mascot: solo, minis: [], stacks: {} }) },
       ...actorIds.map((actor) => toggle(actor, actorLabels[actor])),
       { type: 'separator' },
@@ -363,6 +367,12 @@ function openCompanionMenu(id, x, y, context) {
   const teamMenu = {
     label: '伙伴互动',
     submenu: [
+      { label: '三宠小剧场', submenu: Object.entries(troupe.titles).map(([key, label]) => ({
+        label, click: () => {
+          if (!troupe.members.every(checked)) setConfig({ mascot: troupe.roster, minis: [], stacks: {} });
+          pals.signal(key);
+        },
+      })) },
       { label: '接力招手', click: () => pals.signal('wave') },
       { label: '一起喝咖啡', click: () => pals.signal('coffee') },
       { label: '全队庆祝', click: () => pals.signal('cheer') },
@@ -428,9 +438,10 @@ function openCompanionMenu(id, x, y, context) {
       },
       { type: 'separator' },
     );
-  } else {
-    actions.unshift({ label: '摆件造型', submenu: radioRows(habitatChoices, config.habitat, (habitat) => setConfig({ habitat })) });
   }
+  const habitatMenu = { label: '摆件', submenu: radioRows(habitatChoices, config.habitat, habitat => setConfig({ habitat })) };
+  if (actorIds.includes(id)) actions.splice(actions.indexOf(rosterMenu) + 1, 0, habitatMenu);
+  else actions.unshift(habitatMenu);
   actions.unshift({ label: '摸鱼搭子 · 用量与翻译', click: openSettings });
   const handlers = [];
   const describe = (items) => items.map(({ click, submenu, ...entry }) => ({
@@ -741,17 +752,26 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
     Menu.setApplicationMenu(null);
     protocol.handle('moyupals-desktop', (request) => {
       const url = new URL(request.url);
-      const vendor = url.pathname === '/vendor/dual-mascot-rig.js';
+      const vendor = url.pathname === '/vendor/dual-mascot-rig.js' || url.pathname === '/vendor/troupe.js';
       if (url.host !== 'app' || (!vendor && !pages.has(url.pathname))) return new Response(null, { status: 404 });
-      const file = vendor ? rigFile
+      const file = vendor ? (url.pathname === '/vendor/troupe.js' ? troupeFile : rigFile)
         : path.join(__dirname, 'renderer', url.pathname.slice(1));
       return net.fetch(pathToFileURL(file).href);
     });
-    configFile = path.join(app.getPath('userData'), 'config.json');
+    fs.mkdirSync(settingsDir, { recursive: true });
+    for (const file of ['config.json', 'options.json']) {
+      const oldPath = path.join(profile, file);
+      const newPath = path.join(settingsDir, file);
+      if (fs.existsSync(oldPath) && !fs.existsSync(newPath)) fs.copyFileSync(oldPath, newPath, fs.constants.COPYFILE_EXCL);
+    }
+    configFile = path.join(settingsDir, 'config.json');
     config = readConfig();
     installIpc();
     pals = require('./pals.cjs').features({
-      claude, data: profile, send, app, ipcMain, host: () => clientSession,
+      claude, data: settingsDir, send, app, ipcMain, host: () => clientSession,
+      resetCast() {
+        if (config.mascot !== troupe.roster) setConfig(troupe.opening(config));
+      },
       fromSettings: settingsSender, fromOverlay: isSender, openSettings,
     });
     nativeTheme.on('updated', () => { lastHostTheme = null; syncTheme(true); });

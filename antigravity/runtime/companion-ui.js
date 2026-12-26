@@ -36,7 +36,7 @@
   const MINI_POSE_CHOICES = { auto: '自动', idle: '站立', walkB: '迈步', trick: '招手' };
   const SYMBOL_CHOICES = { original: '角色原有特效', random: '随机', heart: '爱心', spark: '星芒', note: '音符' };
   const RAINBOW_CHOICES = { random: '随机', on: '始终开启', off: '关闭' };
-  const HABITAT_CHOICES = { auto: '自动', cactus: '仙人掌', lamp: '小台灯', hourglass: '沙漏' };
+  const HABITAT_CHOICES = { auto: '自动', cactus: '仙人掌', lamp: '小台灯', hourglass: '沙漏', hidden: '隐藏摆件' };
   const MOTION_MODES = { auto: '随机动作', still: '安静待着' };
   const MINI_MOTIONS = { ...MOTION_MODES, walk: '散步', wave: '原地招手' };
   const MOTION_GROUPS = [
@@ -123,10 +123,10 @@
     },
   };
   const DEFAULT_CONFIG = {
-    mascot: 'quad-minis',
+    mascot: 'r:c1,k1,d1',
     minis: [...MINI_IDS],
     pot: null,
-    habitat: 'auto',
+    habitat: 'hourglass',
     rainbow: 'random',
     presentation: {},
     positions: {},
@@ -381,6 +381,7 @@
 
     // ── 挂载选项与共享 UI ────────────────────────────────────────────────
     const mountOptions = {
+      troupe: opts.troupe,
       eco: () => opts.prefs.eco,
       camp: lastCamp,
       keepTowerSilhouettes: true,
@@ -412,6 +413,11 @@
       if (!stageEl || !rig) return;
       const prop = qs(stageEl, PROP_SEL);
       if (!prop || stageEl.clientWidth < 32) return;
+      if (config.habitat === 'hidden') {
+        delete mountOptions.roamLeft;
+        rig.refreshPlacement();
+        return;
+      }
       const width = stageEl.clientWidth;
       const bottom = Math.max(0, Math.min(stageEl.clientHeight - 30, habitatPosition?.bottom ?? 2));
       const cx = Math.max(14, Math.min(width - 14, habitatCenter(width)));
@@ -659,9 +665,9 @@
         }));
 
       const rosterMenu = {
-        label: '登场伙伴',
+        label: '本次登场',
         submenu: [
-          { label: '三位搭子', click: () => setConfig({ mascot: 'r:c1,k1,d1', minis: [], stacks: {} }) },
+          { label: '三位搭子', click: () => setConfig({ mascot: opts.troupe.roster, minis: [], stacks: {} }) },
           { label: '仅小紫猫', click: () => setConfig({ mascot: 'r:k1', minis: [], stacks: {} }) },
           ...ACTOR_IDS.map((actor) => toggleActor(actor, ACTOR_LABELS[actor])),
           { type: 'separator' },
@@ -689,6 +695,12 @@
       const teamMenu = {
         label: '伙伴互动',
         submenu: [
+          { label: '三宠小剧场', submenu: Object.entries(opts.troupe.titles).map(([key, label]) => ({
+            label, click: () => {
+              if (!opts.troupe.members.every(checked)) setConfig({ mascot: opts.troupe.roster, minis: [], stacks: {} });
+              opts.signal(key);
+            },
+          })) },
           { label: '接力招手', click: () => opts.signal('wave') },
           { label: '一起喝咖啡', click: () => opts.signal('coffee') },
           { label: '全队庆祝', click: () => opts.signal('cheer') },
@@ -699,11 +711,16 @@
         ],
       };
 
+      const habitatMenu = {
+        label: '摆件',
+        submenu: radioRows(HABITAT_CHOICES, config.habitat, habitat => setConfig({ habitat })),
+      };
       const actions = [
         teamMenu,
         rosterMenu,
         { label: '编辑默认布局…', click: () => beginLayoutEdit() },
-        { label: '额度与翻译…', click: () => opts.showDashboard() },
+        { label: '节能模式', type: 'checkbox', checked: opts.prefs.eco, click: () => opts.toggle('eco') },
+        { label: '跨客户端联动', type: 'checkbox', checked: opts.prefs.linked, click: () => opts.toggle('linked') },
         { label: '自定义设置…', click: () => openSettingsModal() },
       ];
 
@@ -767,12 +784,8 @@
           },
           { type: 'separator' }
         );
-      } else {
-        actions.unshift({
-          label: '摆件造型',
-          submenu: radioRows(HABITAT_CHOICES, config.habitat, (habitat) => setConfig({ habitat })),
-        });
-      }
+        actions.splice(actions.indexOf(rosterMenu) + 1, 0, habitatMenu);
+      } else actions.unshift(habitatMenu);
 
       menuOrigin = { x: clientX, y: clientY };
       menuLevels.splice(0, menuLevels.length, { entries: actions });
@@ -1470,7 +1483,7 @@
       if (D.hidden || syncRaf || syncTimer) return;
       for (let i = 0; i < records.length; i++) {
         const tgt = records[i].target;
-        if (tgt && (tgt === stageEl || tgt === menuEl || tgt === editorEl || tgt === settingsBackdrop || stageEl?.contains?.(tgt) || menuEl.contains(tgt) || editorEl.contains(tgt) || settingsBackdrop.contains(tgt) || tgt.matches?.('[data-moyupals],.star-zh'))) {
+        if (tgt && (tgt === stageEl || tgt === menuEl || tgt === editorEl || tgt === settingsBackdrop || stageEl?.contains?.(tgt) || menuEl.contains(tgt) || editorEl.contains(tgt) || settingsBackdrop.contains(tgt) || tgt.matches?.('[data-moyupals]'))) {
           continue;
         }
         scheduleSync();
@@ -1492,6 +1505,7 @@
     const api = {
       openSettings: openSettingsModal,
       cue: action => rig?.teamCue(action),
+      scene: () => rig?.getLayoutSnapshot()?.scene ?? null,
       tick: () => rig?.getLayoutSnapshot()?.actors?.[0]?.tick,
       syncPower() {
         rig?.syncPowerState?.();
