@@ -19,13 +19,13 @@ function selectedText(handle) {
 function features({ data, send, app, host, ipcMain, fromSettings }) {
   const file = path.join(data, 'options.json');
   const config = readSmall(file);
-  const prefs = { linked: config?.linked !== false, eco: config?.eco !== false,
+  const prefs = { roam: config?.roam !== false, eco: config?.eco !== false,
     plan: config?.plan === 'free' ? 'free' : 'auto' };
   const sample = { openai: makeMonitor(false), claude: makeMonitor(true) };
   const activityFile = path.resolve(__dirname, '../claude/activity.json');
   const startedAt = Date.now();
   const latest = new Map();
-  let translator, sending = false, lastPayload = '', jobs = {}, travelling = false;
+  let translator, sending = false, lastPayload = '', jobs = {}, travelling = false, direction = 1, phase = 'home';
 
   function usage() {
     const current = host();
@@ -54,15 +54,22 @@ function features({ data, send, app, host, ipcMain, fromSettings }) {
         if (age < 2300 && ['done','stopped'].includes(e.kind)) return e.kind;
       }
     }
-    if (kind === 'openai' && state.mode === 'codex' && state.busy) {
+    if (kind === 'openai' && state.mode !== 'chatgpt' &&
+        (state.mode === 'codex' && state.busy || state.missing)) {
       const recent = sample.openai('codex').action;
-      if (recent?.job && now-recent.at < 8000) return recent.job;
+      if (state.missing && recent && recent.at >= (state.seen || 0)) {
+        if (!recent.job) return '';
+        if (now-recent.at < 30000) return now-recent.at < 8000 ? recent.job : 'busy';
+      }
+      if (state.busy && recent?.job && now-recent.at < 8000) return recent.job;
     }
     return state.busy ? 'busy' : '';
   }
 
-  function report(states, transit = false) {
+  function report(states, transit = false, facing = 1, location = 'home') {
     travelling = transit;
+    direction = facing;
+    phase = location;
     const now = Date.now();
     const next = {};
     for (const key of latest.keys()) if (!states.has(key)) latest.delete(key);
@@ -78,8 +85,8 @@ function features({ data, send, app, host, ipcMain, fromSettings }) {
 
   function power() {
     const current = host();
-    const payload = { eco:prefs.eco, active:!!current?.foreground && !travelling,
-      kind:current?.kind, travelling, jobs };
+    const payload = { eco:prefs.eco, active:!!current?.foreground && phase==='home' && !travelling,
+      kind:current?.kind, travelling, direction, phase, jobs };
     const signature = JSON.stringify(payload);
     if (signature === lastPayload) return;
     lastPayload = signature;
@@ -96,7 +103,7 @@ function features({ data, send, app, host, ipcMain, fromSettings }) {
   ipcMain.handle('pal-options', (event, patch) => {
     if (!fromSettings(event)) throw Error('Unknown window');
     const next = { ...prefs };
-    if (typeof patch?.linked === 'boolean') next.linked = patch.linked;
+    if (typeof patch?.roam === 'boolean') next.roam = patch.roam;
     if (typeof patch?.eco === 'boolean') next.eco = patch.eco;
     if (host()?.kind === 'claude' && ['free', 'auto'].includes(patch?.plan)) next.plan = patch.plan;
     fs.writeFileSync(file + '.tmp', JSON.stringify(next));

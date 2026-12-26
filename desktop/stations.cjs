@@ -4,7 +4,7 @@ const path = require('node:path');
 const { localDir } = require('../shared/profile.cjs');
 const { readSmall } = require('./usage.cjs');
 const { trackComposer } = require('./composer.cjs');
-const { firstWindowPerClient, antigravityAnchor } = require('./travel.cjs');
+const { firstWindowPerClient, antigravityAnchor, rememberedComposer } = require('./travel.cjs');
 const { clientWindows, clientFrame, isClientVisible, isClientWindowOpen, isForeground } = require('./windows.cjs');
 
 function selectReport(reports, frame, screen, foreground, now) {
@@ -66,13 +66,17 @@ function stations(enabled, screen, changed) {
         if (sample) {
           anchor = sample.anchor;
           blocked = sample.blocked;
-          host.lastSample = { mode:sample.mode,busy:sample.busy, at:now };
+          host.lastSample = { mode:sample.mode,busy:sample.busy,at:sample.seenAt,anchor,blocked,frame:sample.frame };
+        } else {
+          const cached=rememberedComposer(host.lastSample,frame,host.foreground,now);
+          if (cached) ({anchor,blocked}=cached);
         }
         if (probe.imageBounds(host.handle)) host.visible = false;
       }
       const last = host.lastSample;
-      const state = { job:report?.job || '', mode: sample?.mode || last?.mode || 'unknown',
-        busy:sample?.busy ?? (last && now-last.at < 120000 && last.busy) ?? false };
+      const state = { job:report?.job || '', mode:sample?.mode || last?.mode || 'unknown',
+        missing:!sample, seen:last?.at,
+        busy:sample?.busy ?? (last && now-last.at < 30000 && last.busy) ?? false };
       const existing = status.get(host.kind);
       if (!existing || state.job || state.busy || (!existing.job && !existing.busy && host.foreground)) {
         status.set(host.kind,state);

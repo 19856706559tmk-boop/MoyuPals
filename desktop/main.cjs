@@ -3,10 +3,11 @@ const { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, protocol, screen } 
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { clientTheme, clientFrame, keepOffTaskbar, watchClientWindow, watchMenuMouseDown } = require('./windows.cjs');
+const { clientTheme, clientFrame, moveStage, keepOffTaskbar, watchClientWindow, watchMenuMouseDown } = require('./windows.cjs');
 const { stations } = require('./stations.cjs');
-const { names, stopId, stopLabel, createTour, tripFrame } = require('./travel.cjs');
-const { companionBounds, localObstacle, startDrop, dropFrame } = require('./layout.cjs');
+const { names, createFollower } = require('./travel.cjs');
+const { width:stageWidth,height:stageHeight,displaysFor,nearest,stageAt } = require('./layout.cjs');
+const { createWalker } = require('./walk.cjs');
 const rigFile = path.resolve(__dirname, '..', 'shared', 'dual-mascot-rig.js');
 const troupe = require('../shared/troupe.js');
 const { localDir } = require('../shared/profile.cjs');
@@ -50,8 +51,9 @@ function allowed(choices, value, fallback) {
   return typeof value === 'string' && Object.hasOwn(choices, value) ? value : fallback;
 }
 const monitor = stations(enabled,screen,placeOverlay);
-const tour = createTour();
-let trip, tripTimer, availableStops = [], stageBusy = false;
+const walker = createWalker();
+const follower = createFollower();
+let walkTimer, overlayHandle, lastBox, displays = [], stageBusy = false;
 let lastClientAt = Date.now();
 app.setName('MoyuPals');
 const profile = path.join(app.getPath('appData'), 'MoyuPals', 'Shared');
@@ -85,8 +87,6 @@ let stopMenuMouse = null;
 let editingLayout = false;
 let lastObstacle = null;
 let reducedMotion = false;
-let drop = null;
-let dropTimer;
 let clientSession = null;
 let stopClientWatch;
 let hostInForeground = false;
@@ -168,7 +168,7 @@ function send(channel, value) {
 }
 
 function syncMouseInput() {
-  const ignore = !!trip || !(pointerHit || capturing || activeMenu);
+  const ignore = !(pointerHit || capturing || activeMenu);
   if (ignore !== ignoringMouse) {
     // Forwarded mouse moves can make the transparent Chromium window change the host's cursor.
     overlay.setIgnoreMouseEvents(ignore);
@@ -187,7 +187,7 @@ function localPointer() {
 }
 
 function syncPointerPolling() {
-  const active = Boolean(!trip && overlay && !overlay.isDestroyed() && overlay.isVisible() && !capturing && !activeMenu);
+  const active = Boolean(overlay && !overlay.isDestroyed() && overlay.isVisible() && !capturing && !activeMenu);
   if (active && !pointerTimer) {
     pointerTimer = setInterval(pollPointer, 48);
   } else if (!active && pointerTimer) {
@@ -199,7 +199,7 @@ function syncPointerPolling() {
 
 function pollPointer() {
   if (!overlay || overlay.isDestroyed()) return;
-  const point = !trip && overlay.isVisible() && !capturing && !activeMenu && localPointer();
+  const point = overlay.isVisible() && !capturing && !activeMenu && localPointer();
   if (!point) {
     lastPolledX = lastPolledY = NaN;
     pendingPointer = null;
@@ -292,7 +292,7 @@ function createWindow(options) {
 
 function createOverlay() {
   overlay = createWindow({
-    title: '摸鱼搭子 · 桌面伙伴', width: 540, height: 270, frame: false, transparent: true,
+    title: '摸鱼搭子 · 桌面伙伴', width: stageWidth, height: stageHeight, frame: false, transparent: true,
     resizable: false, focusable: false, hasShadow: false, alwaysOnTop:true,
   });
   syncMouseInput();
@@ -304,6 +304,7 @@ function createOverlay() {
     syncMouseInput();
   });
   keepOffTaskbar(overlay.getNativeWindowHandle());
+  overlayHandle=overlay.getNativeWindowHandle().readBigUInt64LE(0);
   overlay.setAlwaysOnTop(true, 'floating');
   return overlay.loadURL(overlayUrl);
 }
@@ -315,7 +316,7 @@ const actorLabels = {
 const mainKeys = { clawd: 'c', cat: 'k', dragon: 'd', whale: 'w' };
 
 function openCompanionMenu(id, x, y, context) {
-  if (editingLayout || !!trip || !overlay?.isVisible()) return;
+  if (editingLayout || !overlay?.isVisible()) return;
   syncTheme(true);
   const roster = parseMascotSpec(config.mascot);
   const checked = (actor) => mainKeys[actor] ? Boolean(roster[mainKeys[actor]]) : config.minis.includes(actor);
@@ -444,12 +445,15 @@ function openCompanionMenu(id, x, y, context) {
   const habitatMenu = { label: '摆件', submenu: radioRows(habitatChoices, config.habitat, habitat => setConfig({ habitat })) };
   if (actorIds.includes(id)) actions.splice(actions.indexOf(rosterMenu) + 1, 0, habitatMenu);
   else actions.unshift(habitatMenu);
-  if (availableStops.length > 1) {
-    actions.unshift({label:'一起串门',submenu:availableStops.map(stop => ({
-      label:stopLabel(stop), type:'radio', checked:stop.handle===clientSession?.handle,
-      click:()=>{ tour.visit(stopId(stop)); placeOverlay(); },
-    }))});
-  }
+  const guide = (type,value) => { walker.request(type,value); placeOverlay(); };
+  const walks = [
+    { label:'出去走走',enabled:!reducedMotion,click:()=>guide('out') },
+    { label:'回到落脚点',click:()=>guide('home') },
+    ...(displays.length>1 ? displays.map((d,i)=>({
+      label:'去显示器 '+(i+1)+' 散步', enabled:!reducedMotion,click:()=>guide('screen',d.id)
+    })) : []),
+  ];
+  actions.unshift({label:'结伴散步',submenu:walks});
   actions.unshift({ label: clientSession?.kind === 'antigravity' ? '摸鱼搭子 · 伙伴设置' : '摸鱼搭子 · 用量与翻译', click: openSettings });
   const handlers = [];
   const describe = (items) => items.map(({ click, submenu, ...entry }) => ({
@@ -467,7 +471,7 @@ function openCompanionMenu(id, x, y, context) {
     const menu = activeMenu;
     setImmediate(() => { if (activeMenu === menu) closeCompanionMenu(); });
   });
-  stopDrop();
+  stopWalking();
   syncMouseInput();
   send('menu-open', { entries: describe(actions), origin: { x, y } });
 }
@@ -485,38 +489,9 @@ function arrange(command) {
   send('arrange', command);
 }
 
-function stopDrop() {
-  clearInterval(dropTimer);
-  dropTimer = undefined;
-  drop = null;
-}
-
-function hideOverlay() {
-  stopDrop();
-  if (overlay.isVisible()) overlay.hide();
-  syncPointerPolling();
-}
-
-function positionOverlay(next, animate = true) {
-  const previous = overlay.getBounds();
-  const floor = next.y + next.height;
-  if (animate && drop?.motion.to === floor) {
-    drop.target = next;
-    return;
-  }
-  stopDrop();
-  const from = previous.y + previous.height;
-  if (animate && overlay.isVisible() && !reducedMotion && floor - from >= 24) {
-    drop = { target: next, motion: startDrop(from, floor, performance.now()) };
-    dropTimer = setInterval(() => {
-      const { target, motion } = drop;
-      const frame = dropFrame(motion, performance.now());
-      overlay.setBounds({ ...target, y: frame.floor - target.height });
-      if (frame.done) stopDrop();
-    }, 16);
-    return;
-  }
-  if (Object.keys(next).some((key) => previous[key] !== next[key])) overlay.setBounds(next);
+function stopWalking() {
+  clearInterval(walkTimer);
+  walkTimer = null;
 }
 
 function attachClient(client) {
@@ -530,85 +505,73 @@ function attachClient(client) {
   hostInForeground = client.foreground;
 }
 
-function stopTrip() {
-  clearInterval(tripTimer);
-  tripTimer = null;
-  trip = null;
+function paintWalk(state) {
+  if (!state.at) return;
+  const box = stageAt(state.at,nearest(displays,state.at));
+  const changed = !lastBox || ['x','y','width','height'].some(k=>lastBox[k]!==box[k]);
+  if (changed && !moveStage(overlayHandle,box)) return;
+  if (lastBox?.inset !== box.inset) send('stage-inset',box.inset);
+  lastBox = box;
 }
 
-function beginTrip(next) {
-  const from = overlay.getBounds();
-  const distance = Math.hypot(from.x - next.x, from.y - next.y);
-  if (reducedMotion || !overlay.isVisible()) {
-    positionOverlay(next,false);
-    return;
-  }
-  stopDrop();
-  trip = { from, next, start:performance.now(), duration:Math.max(900, Math.min(3500, distance * 1.5)) };
-  pointerHit = false;
-  syncMouseInput();
-  tripTimer = setInterval(() => {
-    if (quitting || !trip || overlay.isDestroyed()) { stopTrip(); return; }
-    const fraction = (performance.now()-trip.start)/trip.duration;
-    overlay.setBounds(tripFrame(trip.from,trip.next,fraction));
-    if (fraction >= 1) {
-      stopTrip();
-      placeOverlay();
-    }
-  }, pals.prefs.eco ? 34 : 17);
+function holdPosition() {
+  return !!(activeMenu || capturing || editingLayout || settingsWindow || stageBusy);
+}
+
+function walkFrame() {
+  if (quitting || !overlay || overlay.isDestroyed()) { stopWalking(); return; }
+  if (holdPosition()) { stopWalking(); placeOverlay(); return; }
+  const before = walker.state();
+  const state = walker.step(Date.now());
+  paintWalk(state);
+  if (!state.walking || state.direction!==before.direction) placeOverlay();
 }
 
 function placeOverlay() {
-  if (quitting || !overlay || overlay.isDestroyed() || !pals) return;
+  if (quitting || !overlay || overlay.isDestroyed() || !pals || !overlayHandle) return;
   const now = Date.now();
   const { count, status, visible } = monitor.read(now);
-  if (count) lastClientAt = now;
-  if (!count && now-lastClientAt > 5000) { app.quit(); return; }
-  const stops = [];
-  for (const client of visible) {
-    const anchor = screen.screenToDipRect(null, client.anchor);
-    const work = screen.getDisplayMatching(anchor).workArea;
-    const bounds = companionBounds(anchor,work);
-    if (bounds) stops.push({...client,bounds});
-  }
-  availableStops = stops;
-  const holding = capturing || activeMenu || editingLayout || settingsWindow || trip || stageBusy;
-  const selected = tour.choose(stops,now,!!holding,pals.prefs.linked);
-  if (!selected) {
-    stopTrip();
-    stopClientWatch?.();
-    stopClientWatch = null;
-    clientSession = null;
-    hostInForeground = false;
-    pals.report(status);
-    if (count && overlay.isVisible()) {
-      // Minimized and transiently unavailable inputs have no valid travel target.
-      // Keep the last visible stage on screen until a composer reappears.
-      const b = overlay.getBounds();
-      const area = screen.getDisplayMatching(b).workArea;
-      positionOverlay({ ...b, y:area.y+area.height-b.height },false);
-    } else if (!count) hideOverlay();
+  if (!count) {
+    stopWalking();
+    if (overlay.isVisible()) overlay.hide();
+    if (now-lastClientAt > 5000) app.quit();
     return;
   }
-  const switched = clientSession && stopId(clientSession) !== stopId(selected);
-  const movedWindow = clientSession?.handle !== selected.handle;
-  if (movedWindow && trip) stopTrip();
-  attachClient(selected);
-  if (activeMenu || editingLayout || settingsWindow || movedWindow) syncTheme();
-  if (switched && !capturing && !editingLayout && !settingsWindow && !activeMenu) beginTrip(selected.bounds);
-  if (trip) trip.next = selected.bounds;
-  pals.report(status, Boolean(trip));
-  if (activeMenu || capturing || trip) return;
-  positionOverlay(selected.bounds,!movedWindow);
-  const blocked = selected.blocked && screen.screenToDipRect(null,selected.blocked);
-  const obstacle = localObstacle(selected.bounds,blocked);
+  lastClientAt = now;
+  const hold = holdPosition();
+  const selected = follower.choose(visible,now,hold);
+  if (selected) {
+    const movedWindow=clientSession?.handle!==selected.handle;
+    attachClient(selected);
+    if (activeMenu || editingLayout || settingsWindow || movedWindow) syncTheme();
+  } else {
+    hostInForeground=false;
+    if (clientSession) clientSession.foreground=false;
+  }
+  if (!displays.length) displays=displaysFor(screen);
+  if (!displays.length) return;
+  walker.sync({host:selected,displays,available:visible,hold,roam:pals.prefs.roam,reduce:reducedMotion},now);
+  const state = walker.step(now);
+  pals.report(status,state.walking,state.direction,state.phase);
+  if (!state.at) return;
+  paintWalk(state);
+  if (state.walking && !walkTimer) {
+    walkTimer = setInterval(walkFrame,pals.prefs.eco ? 33 : 17);
+  } else if (!state.walking && walkTimer) stopWalking();
+
+  let obstacle=null;
+  if (state.phase==='home' && selected?.blocked) {
+    const {x,y,width,height}=selected.blocked;
+    const scale=nearest(displays,state.at).scale;
+    obstacle={x:(x-lastBox.x)/scale,y:(y-state.at.y)/scale,width:width/scale,height:height/scale};
+  }
   const signature = JSON.stringify(obstacle);
   if (signature !== lastObstacle) {
     lastObstacle = signature;
     send('composer-obstacle',obstacle);
   }
   if (!overlay.isVisible()) overlay.showInactive();
-  if (!overlay.isAlwaysOnTop()) overlay.setAlwaysOnTop(true, 'floating');
+  if (!overlay.isAlwaysOnTop()) overlay.setAlwaysOnTop(true,'floating');
   syncPointerPolling();
 }
 
@@ -679,10 +642,7 @@ function installIpc() {
   ipcMain.on('motion-preference', (event, reduced) => {
     if (!isSender(event)) return;
     reducedMotion = reduced === true;
-    if (reducedMotion && drop) {
-      stopDrop();
-      placeOverlay();
-    }
+    if (pals) placeOverlay();
   });
   ipcMain.on('overlay-hit', (event, id, hit) => {
     if (!isSender(event) || !pendingPointer || pendingPointer.id !== id) return;
@@ -696,10 +656,15 @@ function installIpc() {
     syncMouseInput();
   });
   ipcMain.on('stage-busy', (event,busy) => { if (isSender(event)) stageBusy = busy === true; });
+  ipcMain.on('walk-to-cursor',event=>{
+    if (isSender(event) && capturing && !editingLayout && !reducedMotion) {
+      walker.request('to',screen.dipToScreenPoint(screen.getCursorScreenPoint()));
+    }
+  });
   ipcMain.on('overlay-drag', (event, drag) => {
     if (!isSender(event)) return;
-    capturing = !trip && overlay.isVisible() && drag === true;
-    if (capturing && drop) stopDrop();
+    capturing = overlay.isVisible() && drag === true;
+    if (capturing) stopWalking();
     pollPointer();
   });
 }
@@ -718,8 +683,7 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
     stopClientWatch?.();
     clearTimeout(timer);
     clearInterval(pointerTimer);
-    stopDrop();
-    stopTrip();
+    stopWalking();
     monitor.close();
   });
   app.whenReady().then(async () => {
@@ -755,6 +719,9 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
       data: settingsDir, send, app, ipcMain, host: () => clientSession, fromSettings: settingsSender,
     });
     nativeTheme.on('updated', () => { lastHostTheme = null; syncTheme(true); });
+    for (const name of ['display-added','display-removed','display-metrics-changed']) {
+      screen.on(name,()=>{ displays=[]; lastBox=null; placeOverlay(); });
+    }
     await createOverlay();
     pals.power();
     placeOverlay();

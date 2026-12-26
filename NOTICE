@@ -148,3 +148,8 @@ Windows overlay, a rotating tour, independent activity signals, new pixel
 props, randomized three-pet stacking and additional idle performances.
 Tool categories and work animations adapted from claude-pet (MIT, see
 claude/LICENSE). The preview uses simulated client activity.
+
+MoyuPals 1.3.0, 2026-12-26. Replaced timed client visits and arcing
+transitions with foreground tracking and full-desktop walking. Added
+per-monitor routes, user-directed walks, and retained composer placement
+when other applications obscure the client.

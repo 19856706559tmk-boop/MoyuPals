@@ -15,14 +15,16 @@ function createStage(element) {
     element.toggleAttribute('data-away', !power.active);
     element.dataset.host = power.kind || '';
     element.dataset.travelling = String(power.travelling);
+    element.dataset.location = power.phase || 'home';
     mountOptions.camp = {openai:'gpt',claude:'claude',antigravity:'gemini'}[power.kind] || 'gpt';
-    rig?.setState({ camp:mountOptions.camp, jobs:power.jobs, travelling:power.travelling });
+    rig?.setState({ camp:mountOptions.camp, jobs:power.jobs, travelling:power.travelling, direction:power.direction });
     rig?.syncPowerState();
   }
   companion.onPower(state => {
     power = state;
     applyPower();
   });
+  companion.onInset(px => { element.style.bottom = px + 'px'; });
   companion.onCue(action => {
     rig?.teamCue(action);
   });

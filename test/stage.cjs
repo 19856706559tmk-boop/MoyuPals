@@ -46,7 +46,8 @@ app.whenReady().then(async () => {
   assert.equal(running.hidden,false);
   await run(()=>rig.setState({travelling:true,camp:'gemini',jobs:{cat:'read',dragon:'terminal'}}));
   const moving=await snap();
-  assert.equal(moving.actors.find(a=>a[0]==='clawd')[1],'walk');
+  assert.ok(moving.actors.every(a=>a[1]==='walk' && a[3]===0));
+  assert.deepEqual(moving.actions,['read','terminal']);
   assert.deepEqual(moving.jobs,{cat:'read',dragon:'terminal'});
   await run(()=>rig.setState({travelling:false,jobs:{}}));
   assert.ok(await run(()=>rig.stackTrio()));
@@ -67,7 +68,7 @@ app.whenReady().then(async () => {
   const ground=await waitFor(s=>!s.step,9500);
   assert.deepEqual(ground.towers,[]);
   assert.equal(ground.feature,false);
-  console.log('PASS three distinct heights, clean descent and tour release');
+  console.log('PASS three distinct heights, clean descent and walking resumed');
   await run(()=>{
     rig.dispose();
     // No manual actions on this second stage. Let the random timers run.

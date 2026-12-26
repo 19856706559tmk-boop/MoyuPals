@@ -149,6 +149,7 @@ window.addEventListener('keydown', (event) => {
 });
 
 let dragPointer = null;
+let guiding = null;
 
 function setDragPointer(id) {
   if (dragPointer === id) return;
@@ -173,16 +174,27 @@ window.addEventListener('pointerdown', (event) => {
     return;
   }
   if (event.button === 0 && event.target.closest(actorSelector)) {
+    if (event.ctrlKey && editor.hidden && event.target.closest('[data-mascot-id],[data-mini-crab]')) {
+      try { event.target.setPointerCapture(event.pointerId); } catch { return; }
+      event.stopImmediatePropagation();
+      event.preventDefault();
+      guiding = event.pointerId;
+    }
     setDragPointer(event.pointerId);
   }
 }, true);
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   window.addEventListener(type, (event) => {
     if (event.pointerId !== dragPointer) return;
+    if (guiding === event.pointerId) {
+      guiding = null;
+      event.stopImmediatePropagation();
+      if (type === 'pointerup') companion.walkHere();
+    }
     setDragPointer(null);
   }, true);
 }
-document.addEventListener('visibilitychange', () => setDragPointer(null));
+document.addEventListener('visibilitychange', () => { guiding=null; setDragPointer(null); });
 
 companion.onMenuOpen(openMenu);
 companion.onMenuClose(() => closeMenu(false));

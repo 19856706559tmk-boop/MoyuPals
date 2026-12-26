@@ -1,4 +1,5 @@
-// A single tour has exactly one destination even if several clients are working.
+// One home per team. Neither time, background activity nor opening another
+// window is a request to change home. Ignore momentary Alt+Tab focus.
 const names = { antigravity: 'Antigravity', openai: 'ChatGPT / Codex', claude: 'Claude' };
 function stopId(host) {
   if (host.kind === 'openai' && ['codex','chatgpt'].includes(host.mode)) return host.mode;
@@ -8,36 +9,34 @@ function stopLabel(host) {
   const id = stopId(host);
   return id === 'codex' ? 'Codex' : id === 'chatgpt' ? 'ChatGPT' : names[id];
 }
-function createTour(random = Math.random) {
-  let current = null, until = 0, requested = null;
-  const visited = new Set();
-  function choose(available, now, paused = false, auto = true) {
-    const kinds = available.map(stopId);
-    if (!kinds.length) {
-      current = requested = null;
-      visited.clear();
-      return null;
+function createFollower(dwell = 1200) {
+  let home = null, pending = null, since = 0;
+  function choose(available, now, hold = false) {
+    const front = available.find(w => w.foreground);
+    const here = available.find(w => w.handle === home);
+    if (home === null && available.length) {
+      const first = front || available[0];
+      home = first.handle;
+      return first;
     }
-    const here = available.find(item => stopId(item) === current);
-    if (here && (paused || (!requested && (now < until || !auto || kinds.length === 1)))) return here;
-    const manual = available.find(item => stopId(item) === requested);
-    requested = null;
-    let next = manual;
-    if (!next && !here) next = available.find(item => item.foreground) || available[0];
-    if (!next) {
-      let pool = available.filter(item => !visited.has(stopId(item)));
-      if (!pool.length) {
-        visited.clear();
-        pool = available.filter(item => stopId(item) !== current);
+    if (!front || front.handle === home) {
+      pending = null;
+    } else {
+      if (pending !== front.handle) {
+        pending = front.handle;
+        since = now;
       }
-      next = pool[Math.floor(random() * pool.length)] || here;
+      if (!hold && now - since >= dwell) {
+        home = front.handle;
+        pending = null;
+        return front;
+      }
     }
-    current = stopId(next);
-    visited.add(current);
-    until = now + 18000 + Math.round(random() * 16000);
-    return next;
+    // The previous window can be minimized or lose its composer temporarily.
+    // Keep its location instead of picking another app in enumeration order.
+    return here || null;
   }
-  return { choose, visit(id) { if (Object.hasOwn(names, id) || ['codex','chatgpt'].includes(id)) requested = id; } };
+  return { choose };
 }
 
 // Coordinates originate from CSS pixels. Map the normalized input rectangle
@@ -51,20 +50,16 @@ function antigravityAnchor(frame, report) {
     width:Math.round(width*frame.width),height:Math.round(height*frame.height)};
 }
 
-function tripFrame(from, to, fraction) {
-  const t = Math.max(0, Math.min(1, fraction));
-  const eased = t*t*(3-2*t);
-  const mix = (a,b) => Math.round(a+(b-a)*eased);
-  const distance = Math.hypot(from.x-to.x, from.y-to.y);
-  const lift = Math.min(60, Math.max(16,distance*.07)) * 4*t*(1-t);
-  // Keep the stage width stable while crossing displays to avoid rapid reflows.
-  const width = t === 1 ? to.width : from.width;
-  const height = t === 1 ? to.height : from.height;
-  return {
-    x: Math.round(mix(from.x+from.width/2,to.x+to.width/2) - width/2),
-    y: Math.round(mix(from.y+from.height,to.y+to.height) - height - lift),
-    width, height,
-  };
+function rememberedComposer(last,frame,foreground,now) {
+  if (!last?.frame || !last.anchor || (foreground && now-last.at>3000)) return null;
+  // When another app covers Chromium, accessibility may expose only the
+  // three title-bar buttons. Keep the same point relative to the host.
+  const dx=frame.x-last.frame.x+(frame.width-last.frame.width)/2;
+  const dy=frame.y-last.frame.y+frame.height-last.frame.height;
+  const shift = r => r && ({...r,x:Math.round(r.x+dx),y:Math.round(r.y+dy)});
+  const anchor=shift(last.anchor);
+  if (anchor.y<frame.y || anchor.y>frame.y+frame.height || anchor.x+anchor.width<frame.x || anchor.x>frame.x+frame.width) return null;
+  return {anchor,blocked:shift(last.blocked)};
 }
 
 function firstWindowPerClient(windows) {
@@ -76,4 +71,4 @@ function firstWindowPerClient(windows) {
   }
   return [...selected.values()];
 }
-module.exports = { names, stopId, stopLabel, createTour, antigravityAnchor, tripFrame, firstWindowPerClient };
+module.exports = { names, stopId, stopLabel, createFollower, antigravityAnchor, rememberedComposer, firstWindowPerClient };

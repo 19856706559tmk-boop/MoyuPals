@@ -167,6 +167,13 @@ function watchClientWindow(client, onChange) {
   };
 }
 
+// Electron uses device-independent coordinates. Position the small transparent
+// surface in physical desktop coordinates so a scale change at a monitor seam
+// cannot shift the pets' feet vertically.
+function moveStage(handle,rect) {
+  return !!setWindowPos(handle,null,rect.x,rect.y,rect.width,rect.height,0x4 | 0x10 | 0x200);
+}
+
 function keepOffTaskbar(owner) {
   const window = owner.readBigUInt64LE(0);
   const style = Number(getWindowStyle(window, -20));
@@ -200,6 +207,6 @@ function watchMenuMouseDown(window, onPress) {
   };
 }
 
-module.exports = { clientTheme, clientFrame, clientWindows, identifyClient, isClientWindowOpen,
+module.exports = { clientTheme, clientFrame, clientWindows, identifyClient, isClientWindowOpen, moveStage,
   isClientVisible, watchClientWindow, keepOffTaskbar, watchMenuMouseDown,
   isForeground: client => !!client && getForegroundWindow() === client.handle };

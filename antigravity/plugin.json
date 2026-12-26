@@ -1,7 +1,7 @@
 {
   "name": "moyupals",
   "displayName": "摸鱼搭子 · MoyuPals",
-  "description": "输入框上方的三只像素搭子和下方的当前会话上下文占用。右键切换摆件和互动。",
-  "version": "1.2.0",
+  "description": "三只像素搭子跟随当前客户端结伴散步，输入框下方仅显示当前会话的上下文占用。",
+  "version": "1.3.0",
   "logo": "assets/logo.svg"
 }

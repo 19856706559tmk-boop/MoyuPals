@@ -10,6 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import usage from '../desktop/usage.cjs';
 import travel from '../desktop/travel.cjs';
+import {createWalker} from '../desktop/walk.cjs';
+import {stageAt,onScreen,homePoint,nearest} from '../desktop/layout.cjs';
 import { features } from '../desktop/pals.cjs';
 import activity from '../shared/activity.js';
 import rig from '../shared/dual-mascot-rig.js';
@@ -128,21 +130,35 @@ test('Offline Claude hook can clear stale limits and reports no invented weekly 
   assert.equal(out[name].rateLimits.length, 0);
 });
 
-test('A fair shared tour waits for a scene, switches on demand and skips unavailable clients', () => {
-  const hosts = [{kind:'openai'},{kind:'claude',foreground:true},{kind:'antigravity'}];
-  const { choose,visit } = travel.createTour(()=>0);
-  assert.equal(choose(hosts,0).kind,'claude');
-  assert.equal(choose(hosts,17500).kind,'claude');
-  assert.equal(choose(hosts,20000,true).kind,'claude');
-  assert.equal(choose(hosts,21000).kind,'openai');
-  assert.equal(choose(hosts,50000).kind,'antigravity');
-  assert.equal(choose(hosts,90000,false,false).kind,'antigravity');
-  visit('openai');
-  assert.equal(choose(hosts,90010,true).kind,'antigravity');
-  assert.equal(choose(hosts,90020,false,false).kind,'openai');
-  assert.equal(choose(hosts.slice(1),90030,true).kind,'claude');
-  assert.equal(choose([],90040),null);
-  for(let i=0;i<10;i++) assert.equal(choose(hosts.slice(0,2),100000+35000*i).kind,i%2?'openai':'claude');
+test('Only sustained client focus changes home, no timer or background task can switch it', () => {
+  const a={kind:'openai',mode:'codex',handle:1,foreground:true};
+  const b={kind:'antigravity',handle:2};
+  const { choose } = travel.createFollower();
+  assert.equal(choose([b,a],0),a);
+  assert.equal(choose([a,b],86400000),a);
+  a.foreground=false;
+  assert.equal(choose([b,a],86400010),a);
+  b.foreground=true;
+  assert.equal(choose([a,b],86400020),a);
+  assert.equal(choose([a,b],86400800),a);
+  b.foreground=false;
+  assert.equal(choose([b,a],86401100),a);
+  assert.equal(choose([b],86408000),null);
+  b.foreground=true;
+  assert.equal(choose([b,a],86410000),a);
+  assert.equal(choose([b,a],86411500,true),a);
+  assert.equal(choose([b,a],86411600),b);
+  b.foreground=false;
+  assert.equal(choose([a,b],172800000),b);
+});
+
+test('Occlusion preserves the last composer and follows window displacement while covered',()=>{
+  const frame={x:0,y:0,width:1200,height:850};
+  const anchor={x:300,y:680,width:680,height:100};
+  const last={frame,anchor,at:1000};
+  assert.deepEqual(travel.rememberedComposer(last,frame,false,900000).anchor,anchor);
+  assert.deepEqual(travel.rememberedComposer(last,{...frame,x:40,y:55},false,900000).anchor,{...anchor,x:340,y:735});
+  assert.equal(travel.rememberedComposer(last,frame,true,900000),null);
 });
 
 test('Window duplicates, mixed display positions and fractional Antigravity reports', () => {
@@ -151,16 +167,89 @@ test('Window duplicates, mixed display positions and fractional Antigravity repo
   assert.deepEqual(travel.firstWindowPerClient([first,second,other,first]),[second,other]);
   const both = [{...first,mode:'codex'}, {...second,mode:'chatgpt'}];
   assert.deepEqual(travel.firstWindowPerClient(both).map(travel.stopLabel), ['Codex','ChatGPT']);
-  const tour = travel.createTour();
-  assert.equal(tour.choose(both,1).mode, 'chatgpt');
-  tour.visit('codex');
-  assert.equal(tour.choose(both,2).mode, 'codex');
-  const a={x:-1200,y:10,width:1000,height:1000}, b={x:80,y:500,width:700,height:270};
+  const a={x:-1200,y:10,width:1000,height:1000};
   assert.deepEqual(travel.antigravityAnchor(a,{relative:[.1,.8,.7,.1]}),{x:-1100,y:810,width:700,height:100});
   assert.equal(travel.antigravityAnchor(a,{relative:[.7,.8,.7,.1]}),null);
-  assert.deepEqual(travel.tripFrame(a,b,0),a);
-  assert.deepEqual(travel.tripFrame(a,b,1),b);
-  assert.ok(travel.tripFrame(a,b,.5).x>a.x && travel.tripFrame(a,b,.5).x<b.x);
+});
+
+const areas=[{id:1,x:0,y:0,width:2560,height:1528,scale:1.5},
+  {id:2,x:2560,y:213,width:1920,height:1032,scale:1}];
+const first={kind:'openai',handle:11,anchor:{x:200,y:900,width:800,height:120}};
+const second={kind:'antigravity',handle:22,anchor:{x:1400,y:900,width:800,height:120}};
+const base={host:first,displays:areas,available:[first,second],hold:false,roam:true,reduce:false};
+test('Level walking is linear at 12–18 seconds per screen, including interruption and retarget',()=>{
+  for(const value of [0,.5,.999]){
+    const walker=createWalker(()=>value);
+    walker.sync(base,0);
+    walker.step(0);
+    walker.sync({...base,host:second},0);
+    const x0=walker.state().at.x;
+    const next=walker.step(50);
+    assert.equal(next.at.y,900);
+    const secs=areas[0].width*.05/(next.at.x-x0);
+    assert.ok(secs>=12&&secs<=18);
+    for(let now=100;now<3000;now+=50){
+      const s=walker.step(now);
+      assert.equal(s.at.y,900);
+      assert.ok(s.at.x<1800);
+    }
+    const prev=walker.state().at;
+    walker.sync({...base,host:second,hold:true},3000);
+    assert.deepEqual(walker.step(50000).at,prev);
+    walker.sync(base,50000);
+    const back=walker.step(50050);
+    assert.ok(back.at.x<prev.x && prev.x-back.at.x<11);
+    assert.equal(back.direction,-1);
+  }
+});
+
+test('A full desktop stroll automatically returns to the same home and honors the switch',()=>{
+  const w=createWalker(()=>.65);
+  w.sync(base,0);
+  w.step(0);
+  w.sync(base,88000);
+  assert.equal(w.state().phase,'home');
+  w.sync(base,151000);
+  assert.equal(w.state().phase,'out');
+  const home=homePoint(areas,first);
+  for(let t=151000;t<=185000;t+=50) w.step(t);
+  assert.equal(w.state().phase,'rest');
+  assert.deepEqual(w.state().home,home);
+  assert.equal(nearest(areas,w.state().at).id,2);
+  w.sync(base,220000);
+  for(let t=220000;t<=255000;t+=50) w.step(t);
+  assert.deepEqual(w.state().at,home);
+  w.sync({...base,roam:false},999000);
+  assert.equal(w.state().phase,'home');
+  w.request('to',{x:3000,y:400});
+  w.sync({...base,roam:false},999050);
+  assert.deepEqual(w.state().destination,{x:3000,y:400});
+  w.sync({...base,host:second},999100);
+  assert.equal(w.state().phase,'follow');
+  assert.deepEqual(w.state().destination,homePoint(areas,second));
+});
+
+test('Crossing a mixed DPI seam keeps the pets on screen, without a large step',()=>{
+  const w=createWalker(()=>0);
+  const start={...first,anchor:{...first.anchor,y:1500}};
+  w.sync({...base,host:start},0);
+  w.step(0);
+  w.request('to',{x:2850,y:1200});
+  w.sync({...base,host:start},1);
+  let previous=w.state().at;
+  for(let t=50;t<=30000;t+=50){
+    const p=w.step(t).at;
+    const d=nearest(areas,p);
+    assert.ok(p.y<=d.y+d.height);
+    assert.ok(Math.hypot(p.x-previous.x,p.y-previous.y)<11);
+    previous=p;
+  }
+  assert.deepEqual(previous,{x:2850,y:1200});
+  const p=onScreen({x:0,y:0},areas[0]);
+  const box=stageAt(p,areas[0]);
+  assert.equal(box.y,0);
+  assert.ok(box.inset>0);
+  assert.ok(Math.abs(box.y+box.height-box.inset*1.5-p.y)<2);
 });
 
 test('A job stays with its pet across foreground changes, transit and concurrent work', () => {

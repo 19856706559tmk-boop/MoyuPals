@@ -1668,6 +1668,8 @@
     const activity = options.activity;
     let working = {};
     let travelling = false;
+    let heading = 1;
+    let walkOrder = [];
     let stackPlan = null;
     let nextStack = nowMs() + rand(13000, 23000);
     let nextGroup = nowMs() + rand(7500, 14500);
@@ -2528,9 +2530,9 @@
         return tickIdx % 24 < 13 ? 'wave' : 'happy';
       }
       if (activity && !options.editingLayout && !stackPlan) {
+        if (travelling) return 'walk';
         const action = visibleAction(actor,now);
         if (action) return activity.pose(action, tickIdx - (actor.actionTick || 0));
-        if (travelling) return 'walk';
       }
       const st = seqStep(actor);
       if (st) return st.pose;
@@ -3183,7 +3185,7 @@
         const st = seqStep(a);
 
         // 待机巡逻位移（每拍定步推进，底下散步时稳稳驮着头顶整串伙伴同步移动）
-        if (pose === 'walk' && !routes.has(a.id) && !a.dragging && !a.stackedOn && !a.leap && now < a.overrideUntil && !reducedMotion && a.walkStepTick !== tickIdx) {
+        if (!travelling && pose === 'walk' && !routes.has(a.id) && !a.dragging && !a.stackedOn && !a.leap && now < a.overrideUntil && !reducedMotion && a.walkStepTick !== tickIdx) {
           a.walkStepTick = tickIdx;
           const stepPx = now < a.passBoostUntil ? 1.4 * 1.55 : 1.4;
           if (hasManualPosition(a)) {
@@ -3266,7 +3268,9 @@
                   : pose === 'angry'
                     ? 'vein'
                     : null;
-        const localTick = inspectState
+        // Each walker alternates planted and passing feet, slightly out of
+        // phase with its neighbours. Job props still render in paintAction.
+        const localTick = travelling ? (tickIdx + walkOrder.indexOf(a))*2 : inspectState
           ? inspectState.tick
           : pose === 'write'
             ? streamTier >= 3
@@ -3314,9 +3318,9 @@
           reduced: reducedMotion,
           crystal: crystalActive,
           crystalBob: !reducedMotion && floor(tickIdx / 6) % 2 === 1,
-          eyeScan: inspectState ? 0 : a.eyeScan || fx.glance,
+          eyeScan: travelling ? heading : inspectState ? 0 : a.eyeScan || fx.glance,
           noShadow: a.dragging || a.y < -2 || !!a.stackedOn,
-          dir: a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
+          dir: travelling ? (heading<0?'left':'right') : a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
         });
         if (stableTower && (pose === 'feedCoffee' || pose === 'feedDonut')) {
           const prop = pose === 'feedCoffee' ? 'hotCup' : 'donut';
@@ -3334,7 +3338,7 @@
           spawnChromaBurst(getEntWorldCx(a), computeWorldFootY(a) - 6, 1, true);
         }
 
-        const flip = inspectState ? inspectState.mirror : !stableTower &&
+        const flip = travelling ? a.kind==='cat' && heading>0 : inspectState ? inspectState.mirror : !stableTower &&
           (a.lastAction === 'moonwalk' ? a.patrolDir > 0 : !!a.mirror);
         const rulerOn = !!(inspectState?.ruler);
         let bLv = 0;
@@ -5675,6 +5679,18 @@
     }
 
     function advanceCycle(now, motionOnly = false) {
+      if (travelling) {
+        if (motionOnly) return;
+        const width = readStageWidth();
+        const gap = min(94,(width-116)/max(1,walkOrder.length-1));
+        for (const [index,actor] of walkOrder.entries()) {
+          if (actor.dragging) continue;
+          const cx = getEntWorldCx(actor);
+          const to = width/2+(index-(walkOrder.length-1)/2)*gap;
+          setEntWorldCx(actor,cx+clamp(to-cx,-5,5));
+        }
+        return;
+      }
       if (scene) {
         if (!motionOnly) advanceShow(now);
         if (scene) return;
@@ -5727,7 +5743,6 @@
       }
 
       if (motionOnly) { followWalkRoutes(now, width); return; }
-      if (travelling) return;
       if (freeRoam && !towerTransfer && !airborne.length && performRandomAction(now)) return;
       if (!towerTransfer && !airborne.length && tryAutoShow(now)) return;
       if (towerTransfer) {
@@ -6437,8 +6452,29 @@
             duetSerial++;
             cueSerial++;
           }
+          const wasWalking=travelling;
           travelling = next.travelling ?? travelling;
-          if (travelling) { cancelStack(); endShow(); }
+          if (next.direction) heading=next.direction<0 ? -1 : 1;
+          if (travelling && !wasWalking) {
+            cancelStack();
+            endShow();
+            duetSerial++;
+            cueSerial++;
+            markActivity();
+            towerTransfer=null;
+            routes.clear();
+            walkOrder=activeMainActors().sort((a,b)=>getEntWorldCx(a)-getEntWorldCx(b));
+            for (const actor of allActiveEnts()) {
+              if (actor.dragging) continue;
+              resetActorTransient(actor);
+              actor.stackedOn=null;
+              actor.y=actor.extraUntil=actor.previewUntil=actor.symUntil=actor.snackUntil=0;
+            }
+          } else if (!travelling && wasWalking) {
+            walkOrder=[];
+            nextWalk=now+2200;
+            nextRoam=now+750;
+          }
           for (const actor of activeMainActors()) {
             const id = actor.id;
             if (jobs[id]) {
@@ -6459,8 +6495,7 @@
           working = jobs;
           if ((hasJobs() || travelling) && !stackPlan) {
             markActivity();
-            if (travelling) routes.clear();
-            enforceGroundSeparation(null,true);
+            if (!travelling || !wasWalking) enforceGroundSeparation(null,true);
           }
           renderAllFrames(now);
         }
@@ -6531,8 +6566,10 @@
         if (camp !== prev[1]) {
           // 挂载后阵营实际变化：自动播放领衔交接（站位交换在其内部完成）
           markActivity();
-          campHandoff(prev[1]);
-          if (nowMs() - lastHandoffAt > 50) resetHomePositions(popoverRightWidth !== prev[0]);
+          if (!freeRoam) {
+            campHandoff(prev[1]);
+            if (nowMs() - lastHandoffAt > 50) resetHomePositions(popoverRightWidth !== prev[0]);
+          }
         } else if (popoverRightWidth !== prev[0] || miniPileEnabled !== prev[7]) {
           resetHomePositions(popoverRightWidth !== prev[0]);
         }
