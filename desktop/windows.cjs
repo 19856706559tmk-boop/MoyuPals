@@ -35,6 +35,14 @@ const getPixel = gdi32.func('uint32_t __stdcall GetPixel(void *dc, int x, int y)
 const openProcess = kernel32.func('void * __stdcall OpenProcess(uint32_t access, int inherit, uint32_t pid)');
 const getProcessImage = kernel32.func('int __stdcall QueryFullProcessImageNameW(void *process, uint32_t flags, _Out_ uint8_t *image, _Inout_ uint32_t *length)');
 const closeHandle = kernel32.func('int __stdcall CloseHandle(void *process)');
+const openEvent = kernel32.func('void * __stdcall OpenEventW(uint32_t access, int inherit, const char16_t *name)');
+function hasAdapter(id) {
+  if (!/^[a-f0-9]{32}$/.test(id)) return false;
+  const event=openEvent(0x100000,0,'Local\\MoyuPalsAGY-'+id);
+  if (!event) return false;
+  closeHandle(event);
+  return true;
+}
 const enumProc = koffi.proto('int __stdcall PrismEnumWindow(void *window, intptr_t data)');
 const enumWindows = user32.func('EnumWindows', 'int', [koffi.pointer(enumProc), 'intptr_t']);
 const winEvent = koffi.proto('void __stdcall PrismWinEvent(void *hook, uint32_t event, void *window, int32_t object, int32_t child, uint32_t thread, uint32_t time)');
@@ -207,6 +215,6 @@ function watchMenuMouseDown(window, onPress) {
   };
 }
 
-module.exports = { clientTheme, clientFrame, clientWindows, identifyClient, isClientWindowOpen, moveStage,
+module.exports = { clientTheme, clientFrame, clientWindows, identifyClient, isClientWindowOpen, moveStage, hasAdapter,
   isClientVisible, watchClientWindow, keepOffTaskbar, watchMenuMouseDown,
   isForeground: client => !!client && getForegroundWindow() === client.handle };

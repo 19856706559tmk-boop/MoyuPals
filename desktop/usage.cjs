@@ -77,29 +77,62 @@ function recentFiles(root, now) {
   return candidates.sort((a,b) => b.time - a.time).slice(0, 4);
 }
 
-function readLatest({ file, size }) {
-  let fd;
+// Read backwards into a single reusable buffer. Decode just event headers
+// and bounded usage records, not whole logs or embedded screenshots.
+const tailLimit = 512 * 1024;
+const pageSize = 16 * 1024;
+const eventTag = Buffer.from('"event_msg"');
+const usageTag = Buffer.from('"token_count"');
+const commandTag = Buffer.from('"parsed_cmd":[{"type":"');
+function readLatest({file,size},bytes = Buffer.alloc(tailLimit)) {
+  let fd, used=0, usage, action;
   try {
-    fd = fs.openSync(file, 'r');
-    const bytes = Buffer.alloc(Math.min(512 * 1024, size));
-    const length = fs.readSync(fd, bytes, 0, bytes.length, size - bytes.length);
-    const lines = bytes.toString('utf8', 0, length).split('\n');
-    let usage, action;
-    for (let i = lines.length - 1; i >= 0 && (!usage || !action); i--) {
-      const line = lines[i];
-      if (!line.includes('"event_msg"')) continue;
-      try {
-        if (!usage && line.length <= 16384 && line.includes('"token_count"')) {
-          const event = JSON.parse(line);
-          if (event.type === 'event_msg' && event.payload?.type === 'token_count') usage = event;
+    fd=fs.openSync(file,'r');
+    const floor=Math.max(0,size-tailLimit);
+    let cursor=size, end=tailLimit;
+    while (cursor>floor && (!usage || !action)) {
+      const length=Math.min(cursor-floor,pageSize);
+      cursor-=length;
+      const start=tailLimit-used-length;
+      used+=length;
+      if (fs.readSync(fd,bytes,start,length,cursor)!==length) return null;
+      // A partial line left at 'start' stays in place for the next page.
+      let i=end;
+      while (i>start && (!usage || !action)) {
+        const cut=bytes.subarray(start,i).lastIndexOf(10);
+        if (cut<0 && cursor>floor) break;
+        const begin=start+cut+1;
+        const line=bytes.subarray(begin,end);
+        end=i=begin-1;
+        if (!line.subarray(0,1024).includes(eventTag)) continue;
+        if (!usage && line.length<=65536 && line.includes(usageTag)) {
+          try {
+            const event=JSON.parse(line.toString('utf8'));
+            if (event.type==='event_msg' && event.payload?.type==='token_count') {
+              const {rate_limits,info}=event.payload;
+              usage={timestamp:event.timestamp,payload:{type:'token_count',
+                rate_limits,info:{last_token_usage:info?.last_token_usage,model_context_window:info?.model_context_window}}};
+            }
+          } catch { /* The client can still be appending the final record. */ }
         }
-        if (!action) action = activityFromLine(line);
-      } catch { /* An in-progress final line is retried on the next sample. */ }
+        if (!action) {
+          const head=line.toString('utf8',0,1024);
+          let metadata=head;
+          if (head.includes('"CommandExecution"')) {
+            const pos=line.indexOf(commandTag);
+            if (pos>=0) metadata+=line.toString('utf8',pos,pos+commandTag.length+40);
+          }
+          action=activityFromLine(metadata);
+        }
+      }
     }
-    return { usage, action };
+    return {usage,action};
   } catch { return null; }
-  finally { if (fd !== undefined) fs.closeSync(fd); }
-  return null;
+  finally {
+    // Drop any text that happened to share a page with usage records.
+    bytes.fill(0,tailLimit-used);
+    if (fd!==undefined) fs.closeSync(fd);
+  }
 }
 
 function activityFromLine(line) {
@@ -123,7 +156,7 @@ function makeMonitor(claude) {
   const cache = new Map();
   const root = path.join(process.env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions');
   const local = path.resolve(__dirname, '..', 'claude');
-  let lastRead = 0, lastSnapshot = {};
+  let lastRead = 0, lastSnapshot = {}, scratch;
   return function sample(mode) {
     if (claude) return parseClaude(readSmall(path.join(local, 'quota.json')), mode);
     if (mode === 'chatgpt') return {};
@@ -138,7 +171,7 @@ function makeMonitor(claude) {
     for (const f of files) {
       let hit = cache.get(f.file);
       if (hit?.time !== f.time || hit.size !== f.size) {
-        hit = { ...f, event: readLatest(f) };
+        hit = { ...f, event: readLatest(f, scratch ??= Buffer.alloc(tailLimit)) };
         cache.set(f.file, hit);
       }
       const row = codexSnapshot(hit.event?.usage, now);
@@ -151,4 +184,4 @@ function makeMonitor(claude) {
   };
 }
 
-module.exports = { codexSnapshot, parseClaude, makeMonitor, readSmall, activityFromLine };
+module.exports = { codexSnapshot, parseClaude, makeMonitor, readSmall, activityFromLine, readLatest };

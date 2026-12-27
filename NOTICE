@@ -153,3 +153,9 @@ MoyuPals 1.3.0, 2026-12-26. Replaced timed client visits and arcing
 transitions with foreground tracking and full-desktop walking. Added
 per-monitor routes, user-directed walks, and retained composer placement
 when other applications obscure the client.
+
+MoyuPals 1.4.0, 2026-12-27. Shared window and Antigravity monitoring,
+bounded log reads, lazy translation, on-demand resource release, and
+display-paced motion for the transparent desktop overlay. Roster parsing
+was separated from the Pixel Companion sprite engine to avoid duplicate
+initialization. Added rendering and multi-window regression tests.

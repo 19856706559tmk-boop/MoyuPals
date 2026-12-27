@@ -1,11 +1,12 @@
 // One sample stream per client window. The current stop never determines which
 // other clients are allowed to report activity.
 const path = require('node:path');
+const fs = require('node:fs');
 const { localDir } = require('../shared/profile.cjs');
 const { readSmall } = require('./usage.cjs');
 const { trackComposer } = require('./composer.cjs');
 const { firstWindowPerClient, antigravityAnchor, rememberedComposer } = require('./travel.cjs');
-const { clientWindows, clientFrame, isClientVisible, isClientWindowOpen, isForeground } = require('./windows.cjs');
+const { clientWindows, clientFrame, isClientVisible, isClientWindowOpen, isForeground, hasAdapter } = require('./windows.cjs');
 
 function selectReport(reports, frame, screen, foreground, now) {
   if (!Array.isArray(reports)) return null;
@@ -18,8 +19,36 @@ function selectReport(reports, frame, screen, foreground, now) {
 
 function stations(enabled, screen, changed) {
   const probes = new Map();
+  const tokenFile=path.resolve(__dirname,'../antigravity/data/adapter-id');
+  // During an upgrade an existing v1.3 sidecar may live until Antigravity reloads.
   const file = path.join(localDir,'antigravity.json');
   let windows = [], nextScan = 0, nextRead = 0, reports = [];
+  let adapter, pending, active=false, closed=false, token='', checkToken=0;
+  function updateAdapter(now,present) {
+    if (closed) return;
+    if (present && now>=checkToken) {
+      checkToken=now+5000;
+      try { token=fs.readFileSync(tokenFile,'utf8').trim(); } catch { token=''; }
+    }
+    active=present && !!token && hasAdapter(token);
+    if (!active && adapter) {
+      const old=adapter;
+      adapter=null;
+      reports=[];
+      pending=old.stop().catch(()=>{}).finally(()=>{pending=null;});
+    }
+    if (pending) return;
+    if (active && !adapter) {
+      pending=import('../antigravity/sidecars/daemon/main.mjs').then(({startAdapter})=>{
+        if (!active || closed) return;
+        adapter=startAdapter(data=>{
+          if (closed || !active) return;
+          reports=data;
+          changed();
+        });
+      }).catch(err=>console.error('Antigravity:',err.message)).finally(()=>{ pending=null; });
+    }
+  }
   function read(now) {
     if (now >= nextScan) {
       const previous = new Map(windows.map(w => [w.handle,w]));
@@ -35,9 +64,11 @@ function stations(enabled, screen, changed) {
         if (!windows.some(w => w.handle === key)) { probe.close(); probes.delete(key); }
       }
     }
-    if (now >= nextRead && windows.some(w => w.kind === 'antigravity')) {
-      reports = readSmall(file)?.windows;
-      nextRead = now+500;
+    if (now >= nextRead && enabled.has('antigravity')) {
+      const present=windows.some(w=>w.kind==='antigravity');
+      updateAdapter(now,present);
+      if (present && !active) reports = readSmall(file)?.windows;
+      nextRead = now+700;
     }
     const status = new Map();
     const visible = [];
@@ -91,8 +122,10 @@ function stations(enabled, screen, changed) {
     return { count, status, visible:firstWindowPerClient(visible) };
   }
   function close() {
+    closed=true;
     for (const probe of probes.values()) probe.close();
     probes.clear();
+    return adapter ? adapter.stop().catch(()=>{}) : pending;
   }
   return { read, close };
 }

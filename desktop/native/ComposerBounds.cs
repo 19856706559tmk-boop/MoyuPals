@@ -3,6 +3,8 @@
 // MoyuPals, 2026-12-25: desktop variants, selection and activity.
 using System;
 using System.Globalization;
+using System.Collections.Generic;
+using System.Threading;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using System.Windows;
@@ -69,34 +71,85 @@ internal static class ComposerBounds
             CopySelection(new IntPtr(long.Parse(args[1], CultureInfo.InvariantCulture)));
             return;
         }
-        bool presenceOnly = Array.IndexOf(args, "--presence-only") >= 0;
-        IntPtr lastWindow = IntPtr.Zero;
-        Anchor anchor = null;
-        bool? imagePreview = null;
-        bool composerWasVisible = false;
-        Rect previewImage = Rect.Empty;
-        DateTime nextPreviewProbe = DateTime.MinValue;
-        DateTime nextComposerProbe = DateTime.MinValue;
+        if (Array.IndexOf(args,"--shared") >= 0) {
+            Serve();
+            return;
+        }
+        bool presenceOnly=Array.IndexOf(args,"--presence-only")>=0;
+        var reader=new WindowReader();
         string line;
-        while ((line = Console.ReadLine()) != null)
-        {
-            long handle;
-            if (!long.TryParse(line, NumberStyles.Integer, CultureInfo.InvariantCulture, out handle))
-            {
+        while ((line=Console.ReadLine())!=null) {
+            long id;
+            if (!long.TryParse(line,NumberStyles.Integer,CultureInfo.InvariantCulture,out id)) {
                 Console.WriteLine("null");
                 continue;
             }
+            if (reader.Handle!=id) reader=new WindowReader { Handle=id };
+            Console.WriteLine(reader.Read(presenceOnly));
+        }
+    }
 
-            var window = new IntPtr(handle);
-            if (window != lastWindow)
-            {
-                lastWindow = window;
-                anchor = null;
-                composerWasVisible = false;
-                nextPreviewProbe = DateTime.MinValue;
-                nextComposerProbe = DateTime.MinValue;
+    // One managed runtime for every client. Each window retains its own
+    // automation objects on its own MTA thread so a slow client cannot
+    // hold up the other windows or share their state.
+    private static void Serve()
+    {
+        var readers=new Dictionary<long,WindowReader>();
+        string line;
+        while ((line=Console.ReadLine())!=null) {
+            var pair=line.Split(' ');
+            long channel,handle;
+            if (pair.Length!=2 || !long.TryParse(pair[0],out channel) ||
+                !long.TryParse(pair[1],out handle) || channel<=0) continue;
+            WindowReader reader;
+            if (readers.TryGetValue(channel,out reader) && reader.Handle!=handle) {
+                readers.Remove(channel);
+                reader.End();
+                reader=null;
             }
+            if (handle<=0) continue;
+            if (reader==null) {
+                reader=new WindowReader { Handle=handle };
+                readers[channel]=reader;
+                reader.Start(channel);
+            }
+            reader.Request();
+        }
+        foreach(var reader in readers.Values) reader.End();
+    }
 
+    private sealed class WindowReader {
+        public long Handle;
+        private Anchor anchor;
+        private bool? imagePreview;
+        private bool composerWasVisible;
+        private Rect previewImage=Rect.Empty;
+        private DateTime nextPreviewProbe=DateTime.MinValue, nextComposerProbe=DateTime.MinValue;
+        private AutoResetEvent wake;
+        private volatile bool stopping;
+        internal void Request() {wake.Set();}
+        internal void End() {stopping=true;wake.Set();}
+        internal void Start(long channel) {
+            wake=new AutoResetEvent(false);
+            var thread=new Thread(new ThreadStart(delegate {
+                try {
+                    while (wake.WaitOne() && !stopping) {
+                        string value;
+                        try { value=Read(false); }
+                        catch (ElementNotAvailableException) { value="null"; }
+                        catch (COMException) { value="null"; }
+                        catch (InvalidOperationException) { value="null"; }
+                        if (!stopping) Console.WriteLine(channel.ToString(CultureInfo.InvariantCulture)+" "+value);
+                    }
+                } catch (System.IO.IOException) { Environment.Exit(0); }
+                finally {wake.Dispose();}
+            }));
+            thread.IsBackground=true;
+            thread.SetApartmentState(ApartmentState.MTA);
+            thread.Start();
+        }
+        internal string Read(bool presenceOnly) {
+            var window=new IntPtr(Handle);
             var now = DateTime.UtcNow;
             if (imagePreview == true || now >= nextPreviewProbe)
             {
@@ -105,8 +158,7 @@ internal static class ComposerBounds
             }
             if (imagePreview == true)
             {
-                WritePreview(previewImage);
-                continue;
+                return Preview(previewImage);
             }
 
             var rect = ReadComposerBounds(anchor);
@@ -138,8 +190,7 @@ internal static class ComposerBounds
                 nextPreviewProbe = now.AddMilliseconds(80);
                 if (imagePreview == true)
                 {
-                    WritePreview(previewImage);
-                    continue;
+                    return Preview(previewImage);
                 }
                 // Context menus can hide their document siblings from UI Automation while still painting them.
                 if (HasVisibleMenu(root)) hasComposer = null;
@@ -159,13 +210,13 @@ internal static class ComposerBounds
                     }
                 } catch (ElementNotAvailableException) {} catch (COMException) {}
             }
-            Console.WriteLine("[" + Serialize(rect) + "," + Serialize(blocked) + "," + preview + "," + visible + ",\"" + mode + "\"," + busy + "]");
+            return "[" + Serialize(rect) + "," + Serialize(blocked) + "," + preview + "," + visible + ",\"" + mode + "\"," + busy + "]";
         }
     }
 
-    private static void WritePreview(Rect image)
+    private static string Preview(Rect image)
     {
-        Console.WriteLine("[null,null," + (image.IsEmpty ? "[]" : Serialize(image)) + ",null]");
+        return "[null,null," + (image.IsEmpty ? "[]" : Serialize(image)) + ",null]";
     }
 
     private static Condition Named(params string[] labels)

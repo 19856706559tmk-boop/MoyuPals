@@ -14,8 +14,38 @@ function toRect(value) {
     : null;
 }
 
-function trackComposer(onChange, { presenceOnly = false } = {}) {
-  let helper;
+// Each window keeps an independent channel on a single UI Automation helper.
+// Detach channels independently and discard responses from previous workers.
+let helper, nextChannel = 0, retryAt = 0, failures = 0;
+const subscribers = new Map();
+function start() {
+  const child = spawn(path.join(__dirname, 'native', 'ComposerBounds.exe'), ['--shared'], {
+    windowsHide:true, stdio:['pipe','pipe','ignore'],
+  });
+  helper=child;
+  const lines=createInterface({input:child.stdout});
+  const ended=()=>{
+    if (helper!==child) return;
+    helper=undefined;
+    lines.close();
+    child.kill();
+    retryAt=Date.now()+Math.min(30000,1000*2**failures++);
+    for(const notify of subscribers.values()) notify(null);
+  };
+  child.on('error',ended);
+  child.on('exit',ended);
+  child.stdin.on('error',ended);
+  lines.on('line',line=>{
+    if (helper!==child) return;
+    const sep=line.indexOf(' ');
+    if (sep<1) return;
+    const notify=subscribers.get(Number(line.slice(0,sep)));
+    if (notify) notify(line.slice(sep+1));
+  });
+}
+
+function trackComposer(onChange) {
+  const channel=++nextChannel;
   let requested = null;
   let requestedFrame = null;
   let requestGeneration = 0;
@@ -25,29 +55,11 @@ function trackComposer(onChange, { presenceOnly = false } = {}) {
   let preview = null;
   let inputWindow = null;
   let inputVisible = false;
-  let failures = 0;
-  let retryAt = 0;
   let nextSample = 0;
 
-  function start() {
-    helper = spawn(path.join(__dirname, 'native', 'ComposerBounds.exe'), presenceOnly ? ['--presence-only'] : [], {
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
-    const child = helper;
-    const lines = createInterface({ input: child.stdout });
-    const ended = () => {
-      if (helper !== child) return;
-      helper = undefined;
-      pending = latest = null;
-      retryAt = Date.now() + Math.min(30000, 1000 * (2 ** failures));
-      failures += 1;
-    };
-    child.on('error', ended);
-    child.on('exit', ended);
-    child.stdin.on('error', ended);
-    lines.on('line', (line) => {
-      if (helper !== child || !pending) return;
+  subscribers.set(channel,line=>{
+      if (line===null) {pending=latest=null;return;}
+      if (!pending) return;
       const { generation, frame } = pending;
       pending = null;
       if (generation !== requestGeneration) return;
@@ -81,8 +93,7 @@ function trackComposer(onChange, { presenceOnly = false } = {}) {
         || (anchor && !sameRect(frame, latest?.frame));
       latest = anchor && { anchor, blocked, frame, mode, busy, seenAt: now };
       if (changed || previewChanged || visibilityChanged) onChange();
-    });
-  }
+  });
 
   return {
     imageBounds(handle) {
@@ -118,14 +129,20 @@ function trackComposer(onChange, { presenceOnly = false } = {}) {
       if (helper && !pending && now >= nextSample) {
         pending = { generation: requestGeneration, frame, started: now };
         nextSample = now + refreshInterval;
-        helper.stdin.write(String(handle) + '\n');
+        helper.stdin.write(channel+' '+String(handle)+'\n');
       }
       return latest;
     },
     close() {
+      if (!subscribers.has(channel)) return;
       requested = pending = latest = null;
-      helper?.kill();
-      helper = undefined;
+      subscribers.delete(channel);
+      if (!subscribers.size) {
+        const child=helper;
+        helper=undefined;
+        child?.kill();
+        retryAt=failures=0;
+      } else if (helper) helper.stdin.write(channel+' 0\n');
     },
   };
 }

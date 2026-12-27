@@ -5,32 +5,46 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using System.Runtime.InteropServices;
+using System.Text;
 
 internal static class MoyuPalsWatcher
 {
-    private static bool HasWindow(string processName)
+    // Look only at top-level visible windows. Process.GetProcessesByName
+    // took a full process snapshot up to four times per idle poll.
+    private delegate bool Inspect(IntPtr h, IntPtr data);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(Inspect callback,IntPtr data);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr h,uint cmd);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h,out uint id);
+    [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint rights,bool inherit,uint pid);
+    [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+    private static extern bool QueryFullProcessImageName(IntPtr h,uint flags,StringBuilder path,ref int size);
+    private static readonly StringBuilder image = new StringBuilder(1024);
+    private static readonly HashSet<uint> checkedHosts = new HashSet<uint>();
+    private static readonly HashSet<string> names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    private static bool HasHost()
     {
         bool found = false;
-        foreach (var process in Process.GetProcessesByName(processName))
-        {
-            using (process)
-            {
-                try
-                {
-                    if (process.MainWindowHandle != IntPtr.Zero) found = true;
-                }
-                catch (InvalidOperationException) {}
-                catch (System.ComponentModel.Win32Exception) {}
-            }
-        }
+        checkedHosts.Clear();
+        EnumWindows(delegate(IntPtr h,IntPtr data) {
+            if (!IsWindowVisible(h) || GetWindow(h,4)!=IntPtr.Zero) return true;
+            uint pid;
+            GetWindowThreadProcessId(h,out pid);
+            if (!checkedHosts.Add(pid)) return true;
+            IntPtr proc=OpenProcess(0x1000,false,pid);
+            if (proc==IntPtr.Zero) return true;
+            try {
+                int size=image.Capacity;
+                image.Length=0;
+                if (QueryFullProcessImageName(proc,0,image,ref size))
+                    found=names.Contains(Path.GetFileName(image.ToString()));
+                return !found;
+            } finally { CloseHandle(proc); }
+        }, IntPtr.Zero);
         return found;
-    }
-
-    private static bool HasHost(HashSet<string> flags)
-    {
-        return (flags.Contains("--openai") && (HasWindow("ChatGPT") || HasWindow("Codex")))
-            || (flags.Contains("--antigravity") && HasWindow("Antigravity"))
-            || (flags.Contains("--claude") && HasWindow("Claude"));
     }
 
     private static void Main(string[] args)
@@ -43,6 +57,9 @@ internal static class MoyuPalsWatcher
             foreach (var name in args)
                 if (name == "--openai" || name == "--antigravity" || name == "--claude") flags.Add(name);
             if (flags.Count == 0) return;
+            if (flags.Contains("--openai")) { names.Add("ChatGPT.exe"); names.Add("Codex.exe"); }
+            if (flags.Contains("--antigravity")) names.Add("Antigravity.exe");
+            if (flags.Contains("--claude")) names.Add("Claude.exe");
             string dir = Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\')).FullName;
             var request = new ProcessStartInfo(Path.Combine(dir,"node_modules","electron","dist","electron.exe"),
                 "\"" + dir + "\" --managed " + string.Join(" ",flags))
@@ -51,7 +68,7 @@ internal static class MoyuPalsWatcher
             };
             while (true)
             {
-                if (HasHost(flags))
+                if (HasHost())
                 {
                     try
                     {

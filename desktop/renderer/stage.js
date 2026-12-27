@@ -6,6 +6,19 @@ function createStage(element) {
   let config = { mascot: 'off', minis: [], pot: null, presentation: {}, positions: {}, stacks: {} };
   let draft = null;
   let power = { active:false, eco:true, jobs:{}, travelling:false };
+  // Use display timestamps for desktop walking as well as on-stage motion.
+  // A fixed 33 ms interval can round up to 47 ms on Windows.
+  let stepRequest=0, nextStep=0;
+  function clockWalk(now) {
+    stepRequest=0;
+    if (!power.travelling) return;
+    const ms=1000/(power.eco ? 30 : 60);
+    if (now+.5>=nextStep) {
+      nextStep=nextStep && now<nextStep+ms ? nextStep+ms : now+ms;
+      companion.walkFrame();
+    }
+    stepRequest=requestAnimationFrame(clockWalk);
+  }
   const mountOptions = {
     camp: 'gpt', troupe: globalThis.MoyuTroupe, activity:globalThis.MoyuActivity,
     keepTowerSilhouettes:true, prismTower:true, freeRoam:true, retainFrameWhenHidden:true,
@@ -23,6 +36,11 @@ function createStage(element) {
   companion.onPower(state => {
     power = state;
     applyPower();
+    if (power.travelling && !stepRequest) stepRequest=requestAnimationFrame(clockWalk);
+    else if (!power.travelling) {
+      cancelAnimationFrame(stepRequest);
+      stepRequest=nextStep=0;
+    }
   });
   companion.onInset(px => { element.style.bottom = px + 'px'; });
   companion.onCue(action => {

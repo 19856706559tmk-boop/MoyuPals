@@ -34,6 +34,7 @@ contextBridge.exposeInMainWorld('companion', {
   overlayHit: (id, hit) => ipcRenderer.send('overlay-hit', id, hit),
   overlayDrag: (drag) => ipcRenderer.send('overlay-drag', drag),
   walkHere: () => ipcRenderer.send('walk-to-cursor'),
+  walkFrame: () => ipcRenderer.send('walk-frame'),
   onInset: listener => ipcRenderer.on('stage-inset', (_event, value) => listener(value)),
   onObstacle: (listener) => ipcRenderer.on('composer-obstacle', (_event, value) => listener(value)),
   onConfig: (listener) => ipcRenderer.on('config', (_event, value) => listener(value)),

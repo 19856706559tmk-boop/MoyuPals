@@ -1,4 +1,4 @@
-// One lazily started, CPU-only translator shared by all Antigravity windows.
+// A lazily started, CPU-only translator for the OpenAI and Claude panel.
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const workerFile = fileURLToPath(new URL('./worker.py', import.meta.url));
 
 export class Translator {
-  constructor(python, idleMs = 90000) {
+  constructor(python, idleMs = 20000) {
     this.python = python;
     this.idleMs = idleMs;
     this.queue = [];

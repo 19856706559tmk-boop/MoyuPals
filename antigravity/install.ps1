@@ -96,9 +96,21 @@ if ($Uninstall) {
 $node = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 & $node $main --check
 if ($LASTEXITCODE) {throw '前端检查失败'}
+$native = Join-Path (Split-Path -Parent $root) 'desktop\native'
+$signal = Join-Path $native 'MoyuPalsSignal.exe'
+if (!(Test-Path -LiteralPath $signal)) {
+    & $node (Join-Path $native 'build.cjs') MoyuPalsSignal
+    if ($LASTEXITCODE) {throw '无法编译插件状态助手'}
+}
+$tokenFile = Join-Path $local 'adapter-id'
+$token = if (Test-Path -LiteralPath $tokenFile) {[IO.File]::ReadAllText($tokenFile)} else {''}
+if ($token -cnotmatch '^[a-f0-9]{32}$') {
+    $token=[guid]::NewGuid().ToString('N')
+    Write-StarText $tokenFile $token
+}
 $sidecar = [ordered]@{
-    command = $node
-    args = @($main)
+    command = $signal
+    args = @($token)
     restart_policy = 'always'
     display_name = '摸鱼搭子 · MoyuPals'
     description = '三宠互动和当前会话上下文占用'

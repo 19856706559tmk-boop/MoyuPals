@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="settings.css">
   <script defer src="theme.js"></script>
-  <script defer src="vendor/activity.js"></script>
+  <script defer src="../../shared/activity.js"></script>
   <script defer src="settings.js"></script>
 </head>
 <body>
@@ -30,7 +30,7 @@
       <section>
         <div class="between"><h2>本机英译中</h2><button id="selection">读取选中的思考摘要</button></div>
         <textarea id="english" aria-label="待翻译的英文" rows="3" maxlength="4000" placeholder="选中客户端显示的英文摘要，或粘贴英文"></textarea>
-        <div class="between"><small id="translation-status" role="status"></small><button id="translate">翻译</button></div>
+        <div class="between"><small id="translation-status" role="status">关闭面板或空闲 20 秒后释放翻译模型</small><button id="translate">翻译</button></div>
         <div id="zh" hidden lang="zh-CN"></div>
       </section>
       <section>

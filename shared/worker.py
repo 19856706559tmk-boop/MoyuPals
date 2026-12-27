@@ -8,17 +8,21 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "deps"))
-import ctranslate2
-import sentencepiece
 
-# Both native libraries can open narrow paths on Windows. Use ASCII relative
-# names inside this isolated worker even when the installation path is Chinese.
-os.chdir(ROOT / "en-zh")
-tokenizer = sentencepiece.SentencePieceProcessor(model_file="sentencepiece.model")
-engine = ctranslate2.Translator(
-    "model", device="cpu", compute_type="int8",
-    inter_threads=1, intra_threads=2,
-)
+
+@lru_cache(maxsize=1)
+def translator():
+    # Keep glossary lookups and code-only text independent of the model.
+    import ctranslate2
+    import sentencepiece
+    os.chdir(ROOT / "en-zh")
+    tokenizer = sentencepiece.SentencePieceProcessor(model_file="sentencepiece.model")
+    engine = ctranslate2.Translator(
+        "model", device="cpu", compute_type="int8",
+        inter_threads=1, intra_threads=2,
+    )
+    return tokenizer, engine
+
 # Keep code spans, paths and URLs verbatim while translating the prose around them.
 LITERAL = re.compile(r"(\x60[^\x60\n]+\x60|https?://[^\s]+|[A-Za-z]:[\\/][^\s]+|[\w.-]+\.(?:pyw?|m?js|jsx|tsx?|md|json|cpp|yaml|toml|ps1)\b)")
 SENTENCE = re.compile(r"(?<=[.!?])\s+(?=[A-Z])")
@@ -37,6 +41,7 @@ def sentence(text):
         return text
     if text.lower().rstrip(".") in TERMS:
         return TERMS[text.lower().rstrip(".")]
+    tokenizer, engine = translator()
     pieces = tokenizer.encode(text, out_type=str)
     results = []
     while pieces:

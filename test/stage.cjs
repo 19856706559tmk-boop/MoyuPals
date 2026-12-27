@@ -6,6 +6,7 @@ const path = require('node:path');
 const {setTimeout:delay} = require('node:timers/promises');
 
 app.setName('MoyuPals Stage Test');
+if (process.env.MOYUPALS_RENDERER !== 'gpu') app.disableHardwareAcceleration();
 app.whenReady().then(async () => {
   const win = new BrowserWindow({width:480,height:220,frame:false,show:false,
     webPreferences:{backgroundThrottling:false,sandbox:true,contextIsolation:true}});

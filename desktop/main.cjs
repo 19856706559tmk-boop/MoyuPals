@@ -1,5 +1,5 @@
 // MoyuPals · Pixel Companion derivative, modified 2026-12-25. GPL-3.0-only.
-const { app, BrowserWindow, ipcMain, Menu, nativeTheme, net, protocol, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, nativeTheme, session, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -8,18 +8,23 @@ const { stations } = require('./stations.cjs');
 const { names, createFollower } = require('./travel.cjs');
 const { width:stageWidth,height:stageHeight,displaysFor,nearest,stageAt } = require('./layout.cjs');
 const { createWalker } = require('./walk.cjs');
-const rigFile = path.resolve(__dirname, '..', 'shared', 'dual-mascot-rig.js');
+const rosterFile = path.resolve(__dirname, '..', 'shared', 'roster.js');
 const troupe = require('../shared/troupe.js');
 const { localDir } = require('../shared/profile.cjs');
 
 const enabled = new Set(Object.keys(names).filter(name => process.argv.includes('--'+name)));
 if (!enabled.size) for (const name of Object.keys(names)) enabled.add(name);
 let pals;
-const { encodeMascotSpec, parseMascotSpec } = require(rigFile);
+const { encodeMascotSpec, parseMascotSpec } = require(rosterFile);
 
-const overlayUrl = 'moyupals-desktop://app/overlay.html';
-const settingsUrl = 'moyupals-desktop://app/settings.html';
-const pages = new Set(['/overlay.html', '/stage.css', '/stage.js', '/overlay.js', '/theme.css', '/theme.js', '/settings.html', '/settings.css', '/settings.js']);
+// Serve only the bundled local files. No fetch stack or second sprite catalogue
+// in the main process. Renderer isolation and the page CSP remain enabled.
+const uiURL = file => pathToFileURL(path.join(__dirname,'renderer',file)).href;
+const overlayUrl = uiURL('overlay.html');
+const settingsUrl = uiURL('settings.html');
+const allowedFiles = new Set(['overlay.html','stage.css','stage.js','overlay.js','theme.css','theme.js',
+  'settings.html','settings.css','settings.js','../../shared/dual-mascot-rig.js','../../shared/troupe.js',
+  '../../shared/activity.js','../../shared/roster.js'].map(uiURL));
 const { normalizeBehavior, timings, weights, symbolWeights, presets } = require('./behavior.cjs');
 const miniIds = ['cowboy', 'shades', 'wizard'];
 const actorIds = ['clawd', 'cat', 'dragon', 'whale', ...miniIds];
@@ -54,15 +59,16 @@ const monitor = stations(enabled,screen,placeOverlay);
 const walker = createWalker();
 const follower = createFollower();
 let walkTimer, overlayHandle, lastBox, displays = [], stageBusy = false;
+let lastStep=0;
 let lastClientAt = Date.now();
 app.setName('MoyuPals');
 const profile = path.join(app.getPath('appData'), 'MoyuPals', 'Shared');
 const settingsDir = path.join(localDir, 'Shared');
 fs.mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
-protocol.registerSchemesAsPrivileged([
-  { scheme: 'moyupals-desktop', privileges: { standard: true, secure: true, supportFetchAPI: true } },
-]);
+// The small pixel surface needs no 3D context. Keep the same animation
+// cadence and allow a driver-specific override without editing source.
+if (process.env.MOYUPALS_RENDERER !== 'gpu') app.disableHardwareAcceleration();
 
 let overlay;
 let config;
@@ -266,7 +272,7 @@ function openSettings() {
     event.preventDefault();
     win.webContents.send('settings-request-close');
   });
-  win.once('closed', () => { settingsWindow = null; send('settings-watch', false); });
+  win.once('closed', () => { settingsWindow = null; pals.closePanel(); send('settings-watch', false); });
   win.webContents.once('did-fail-load', () => { mayClose = true; win.close(); });
   win.once('ready-to-show', () => { if (!win.isDestroyed()) win.show(); });
   win.loadURL(settingsUrl).catch(() => { if (!win.isDestroyed()) { mayClose = true; win.close(); } });
@@ -521,6 +527,7 @@ function holdPosition() {
 function walkFrame() {
   if (quitting || !overlay || overlay.isDestroyed()) { stopWalking(); return; }
   if (holdPosition()) { stopWalking(); placeOverlay(); return; }
+  lastStep=performance.now();
   const before = walker.state();
   const state = walker.step(Date.now());
   paintWalk(state);
@@ -551,12 +558,16 @@ function placeOverlay() {
   if (!displays.length) displays=displaysFor(screen);
   if (!displays.length) return;
   walker.sync({host:selected,displays,available:visible,hold,roam:pals.prefs.roam,reduce:reducedMotion},now);
-  const state = walker.step(now);
+  const state = walkTimer && walker.state().walking ? walker.state() : walker.step(now);
   pals.report(status,state.walking,state.direction,state.phase);
   if (!state.at) return;
   paintWalk(state);
   if (state.walking && !walkTimer) {
-    walkTimer = setInterval(walkFrame,pals.prefs.eco ? 33 : 17);
+    // If display callbacks stall during a monitor change, keep walking.
+    lastStep=performance.now();
+    walkTimer = setInterval(()=>{
+      if (performance.now()-lastStep>(pals.prefs.eco?55:30)) walkFrame();
+    },pals.prefs.eco?33:17);
   } else if (!state.walking && walkTimer) stopWalking();
 
   let obstacle=null;
@@ -656,6 +667,9 @@ function installIpc() {
     syncMouseInput();
   });
   ipcMain.on('stage-busy', (event,busy) => { if (isSender(event)) stageBusy = busy === true; });
+  ipcMain.on('walk-frame', event=>{
+    if (walkTimer && isSender(event) && performance.now()-lastStep>5) walkFrame();
+  });
   ipcMain.on('walk-to-cursor',event=>{
     if (isSender(event) && capturing && !editingLayout && !reducedMotion) {
       walker.request('to',screen.dipToScreenPoint(screen.getCursorScreenPoint()));
@@ -676,7 +690,8 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
     if (args.includes('--stop')) app.quit();
   });
   app.on('window-all-closed', () => {});
-  app.on('before-quit', () => {
+  app.on('before-quit', event => {
+    if (quitting) return;
     quitting = true;
     stopMenuMouse?.();
     stopMenuMouse = null;
@@ -684,18 +699,19 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
     clearTimeout(timer);
     clearInterval(pointerTimer);
     stopWalking();
-    monitor.close();
+    const cleanup=monitor.close();
+    if (cleanup) {
+      event.preventDefault();
+      const finish=setTimeout(()=>app.quit(),1800);
+      cleanup.finally(()=>{ clearTimeout(finish); app.quit(); });
+    }
   });
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
-    protocol.handle('moyupals-desktop', (request) => {
-      const url = new URL(request.url);
-      const vendor = ['/vendor/dual-mascot-rig.js','/vendor/troupe.js','/vendor/activity.js'].includes(url.pathname);
-      if (url.host !== 'app' || (!vendor && !pages.has(url.pathname))) return new Response(null, { status: 404 });
-      const file = vendor ? path.join(__dirname,'..','shared',path.basename(url.pathname))
-        : path.join(__dirname, 'renderer', url.pathname.slice(1));
-      return net.fetch(pathToFileURL(file).href);
+    session.defaultSession.webRequest.onBeforeRequest((request,done)=>{
+      done({cancel: !allowedFiles.has(request.url)});
     });
+    session.defaultSession.setPermissionRequestHandler((_wc,_name,respond)=>respond(false));
     fs.mkdirSync(settingsDir, { recursive: true });
     for (const file of ['config.json', 'options.json']) {
       const newPath = path.join(settingsDir, file);

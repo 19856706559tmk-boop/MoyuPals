@@ -133,6 +133,9 @@ function features({ data, send, app, host, ipcMain, fromSettings }) {
     } finally { sending = false; }
   });
   app.on('before-quit', () => translator?.stop());
-  return { signal, report, prefs, power, usage };
+  return { signal, report, prefs, power, usage, closePanel() {
+    translator?.stop();
+    translator=undefined;
+  }};
 }
 module.exports = { features };

@@ -96,6 +96,34 @@ test('Codex counts only the last request and does not borrow quota for plain Cha
   assert.deepEqual(usage.makeMonitor(false)('chatgpt'), {});
 });
 
+test('Paged Codex reader spans pages, preserves command categories and erases reused memory',()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'moyu-reader-'));
+  const file=path.join(dir,'sample.jsonl');
+  const scratch=Buffer.alloc(512*1024);
+  const line=payload=>JSON.stringify({timestamp:new Date(now).toISOString(),type:'event_msg',payload});
+  const tokens=line({type:'token_count',info:{model_context_window:12000,last_token_usage:{total_tokens:3000}}});
+  const task=line({type:'item_completed',item:{type:'CommandExecution',output:'大'.repeat(96000),
+    parsed_cmd:[{type:'read',path:'private'}]}});
+  function check(rows) {
+    const data=rows.join('\n');
+    fs.writeFileSync(file,data);
+    const events=usage.readLatest({file,size:Buffer.byteLength(data)},scratch);
+    assert.equal(scratch.some(x=>x!==0),false);
+    assert.equal(JSON.stringify(events).includes('private'),false);
+    return events;
+  }
+  try {
+    for (const suffix of [0,1,16342,16383,16384,16400,32751]) {
+      const ev=check([tokens,task,'x'.repeat(suffix)]);
+      assert.equal(usage.codexSnapshot(ev.usage,now).context.percent,25);
+      assert.deepEqual(ev.action,{at:now,job:'read'});
+    }
+    assert.deepEqual(check([tokens,task,line({type:'task_complete'}),'']).action,{at:now,job:''});
+    assert.equal(check([tokens,'x'.repeat(512*1024)]).usage,undefined);
+    assert.equal(check([tokens,'{"type":"event_msg","payload":{"type":"token_count"']).usage.payload.type,'token_count');
+  } finally {fs.unlinkSync(file);fs.rmdirSync(dir);}
+});
+
 test('Claude Free, missing, paid and stale data have distinct results', () => {
   const data = { at: now, context:{ used:100, max:500 }, rateLimits: [
     { kind:'five_hour', percentUsed:25 }, {kind:'seven_day', percentUsed:40},
