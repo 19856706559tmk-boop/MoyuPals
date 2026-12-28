@@ -1610,15 +1610,30 @@
     let heading = 1;
     let walkOrder = [];
     let stackPlan = null;
-    let nextStack = nowMs() + rand(13000, 23000);
-    let nextGroup = nowMs() + rand(7500, 14500);
-    let nextSolo = nowMs() + rand(3500, 8500);
+    let nextStack = nowMs() + rand(18000, 28000);
+    let nextGroup = nowMs() + rand(15000, 23000);
+    let nextSolo = nowMs() + rand(8500, 13500);
     const isWorking = actor => !!working[actor.id];
     const hasJobs = () => Object.keys(working).length > 0;
-    const showNames = Object.keys(troupe?.titles || {});
+    const trios = Object.keys(troupe?.titles || {});
+    const duos = Object.keys(troupe?.duetTitles || {});
+    const showNames = [...trios,...duos];
+    const trioQueue = troupe?.rotation(trios);
+    const duoQueue = troupe?.rotation(duos);
+    const teamQueue = troupe?.rotation(['wave','coffee','cheer']);
+    const soloQueue = troupe?.rotation(['juggle','moonwalk']);
+    const classicQueue = troupe?.rotation(['lookNod','readAlong','chatGreet','catRub']);
     let scene = null;
-    let previousShow = '';
-    let nextShow = nowMs() + 1600;
+    let triosInRow=0, previousBucket='', previousSolo='';
+    let nextShow = nowMs() + rand(4500,7000);
+    let quietUntil=0;
+    // Independent action timers may expire during a performance. Give the
+    // actors a shared pause rather than firing all overdue actions at once.
+    function breatheUntil(end,pause=2600) {
+      quietUntil=max(quietUntil,end+pause);
+      nextRoam=max(nextRoam,end+1450);
+      nextWalk=max(nextWalk,end+1900);
+    }
     let cueSerial = 0;
     let lastCrabStepTick = -1;
     const pairCooldowns = new Map();
@@ -2538,7 +2553,7 @@
 
     const syncDirectMotionDomAttr = (ent, domEl) => {
       if (!domEl || !domEl.style) return false;
-      const direct = isEntDirectMotion(ent);
+      const direct = !!ent.showMotion || isEntDirectMotion(ent);
       const dragNow = !!(ent?.dragging);
       const root = ent.stackedOn ? getTowerRoot(ent.id) : ent;
       const guided = !direct && freeRoam && (routes.has(root?.id) || root?.leap?.towerFlight === true);
@@ -2588,8 +2603,8 @@
       }
       const direct = syncDirectMotionDomAttr(actor, actor.el);
       const depth = actor.stackedOn ? getStackDepth(actor.id) : 0;
-      const tx = snapCoord(actor.x, direct);
-      const ty = snapCoord(yPx, direct);
+      const tx = snapCoord(actor.showMotion ? actor.showMotion.x-48 : actor.x, direct);
+      const ty = snapCoord(yPx+(actor.showMotion?.y || 0), direct);
       const tz = freeRoam ? companionZ(actor) : yieldMode === 'peek' ? '8' : actor.dragging ? '38' : depth > 0 ? String(24 + depth * 2) : '24';
       if (actor.lastDomX !== tx || actor.lastDomY !== ty) {
         actor.lastDomX = tx;
@@ -2600,7 +2615,7 @@
         perfStats.domTransformSkips += 1;
       }
       // 60fps GPU 倾角同步到内层 canvas（外层 actor.el 维持纯 translate3d 兼容），静止 rot=0 清回 ''
-      const nextRot = snapRot(inspectState ? 0 : effectiveRot(actor, now));
+      const nextRot = snapRot(inspectState ? 0 : effectiveRot(actor, now)+(actor.showMotion?.tilt || 0));
       if (actor.lastDomRot !== nextRot) {
         actor.lastDomRot = nextRot;
         actor.lastRender.lastRot = nextRot;
@@ -2962,8 +2977,19 @@
         ctx.fillRect(round(sp.x / PX) * PX, round((hCss - 8 + sp.y) / PX) * PX, sp.size, sp.size);
       }
       if (scene) {
-        const xs = scene.order.map(id => getEntWorldCx(actors[id]));
-        troupe.paint(ctx, scene.key, fxNow - scene.start, xs, hCss - 4);
+        const elapsed=(fxNow-scene.start)*scene.speed;
+        let xs=scene.order.map(id=>getEntWorldCx(actors[id]));
+        if (scene.gap || scene.duo) {
+          const offsets=troupe.motion(scene,elapsed,xs,wCss);
+          scene.offsets=offsets;
+          xs=offsets.map((o,i)=>{
+            const actor=actors[scene.order[i]];
+            actor.showMotion=o;
+            applyActorTransform(actor,fxNow);
+            return o.x;
+          });
+        }
+        troupe.paint(ctx,scene.key,elapsed,xs,hCss-4,scene);
       } else if (!chromaSparks.length) releaseFxCanvas();
     };
 
@@ -2977,8 +3003,9 @@
     const DEFAULT_BEHAVIOR = {
       roamMinutes: 9.5,
       restMinutes: 4.5,
-      actionIntervalSec: 1.3,
-      walkIntervalSec: 4.8,
+      actionIntervalSec: 1.7,
+      walkIntervalSec: 6,
+      showSpeed: 85,
       weights: { gesture: 50, effect: 40, jump: 45, toss: 20, snack: 30, theater: 45, rainbow: 35 },
       symbolWeights: { original: 25, heart: 25, spark: 25, note: 25 },
     };
@@ -2993,6 +3020,7 @@
         restMinutes: num(b.restMinutes, 0.5, 20, DEFAULT_BEHAVIOR.restMinutes),
         actionIntervalSec: num(b.actionIntervalSec, 0.5, 10, DEFAULT_BEHAVIOR.actionIntervalSec),
         walkIntervalSec: num(b.walkIntervalSec, 1, 20, DEFAULT_BEHAVIOR.walkIntervalSec),
+        showSpeed: num(b.showSpeed, 65, 120, DEFAULT_BEHAVIOR.showSpeed),
         weights: {
           gesture: num(wIn.gesture, 0, 100, DEFAULT_BEHAVIOR.weights.gesture),
           effect: num(wIn.effect, 0, 100, DEFAULT_BEHAVIOR.weights.effect),
@@ -3126,7 +3154,7 @@
         const st = seqStep(a);
 
         // 待机巡逻位移（每拍定步推进，底下散步时稳稳驮着头顶整串伙伴同步移动）
-        if (!travelling && pose === 'walk' && !routes.has(a.id) && !a.dragging && !a.stackedOn && !a.leap && now < a.overrideUntil && !reducedMotion && a.walkStepTick !== tickIdx) {
+        if (!scene && !travelling && pose === 'walk' && !routes.has(a.id) && !a.dragging && !a.stackedOn && !a.leap && now < a.overrideUntil && !reducedMotion && a.walkStepTick !== tickIdx) {
           a.walkStepTick = tickIdx;
           const stepPx = now < a.passBoostUntil ? 1.4 * 1.55 : 1.4;
           if (hasManualPosition(a)) {
@@ -3211,7 +3239,8 @@
                     : null;
         // Each walker alternates planted and passing feet, slightly out of
         // phase with its neighbours. Job props still render in paintAction.
-        const localTick = travelling ? (tickIdx + walkOrder.indexOf(a))*2 : inspectState
+        const inShow=scene && scene.order.includes(id) && !isWorking(a);
+        const localTick = inShow ? floor((now-scene.start)*scene.speed/TICK) : travelling ? (tickIdx + walkOrder.indexOf(a))*2 : inspectState
           ? inspectState.tick
           : pose === 'write'
             ? streamTier >= 3
@@ -3244,7 +3273,7 @@
 
         const crystalActive = id === 'clawd' && orchestrator && !hasRider && !crabRiding();
         const layers = buildClipLayers(a.kind, effectivePose, localTick, {
-          clipTick: inspectState ? inspectState.tick : max(0, tickIdx - (previewing ? a.previewTick : a.clipStartTick)),
+          clipTick: inspectState ? inspectState.tick : inShow ? max(0,localTick-floor(scene.beats[scene.index][0]/TICK)) : max(0, tickIdx - (previewing ? a.previewTick : a.clipStartTick)),
           sym: !effects ? null : previewing ? a.kind === 'cat' ? 'heart' : 'spark' : sym,
           effectSymbol: effects && effectStyle(a, previewing ? 'preview' : sym ? 'symbol' : 'clip',
             previewing ? a.previewUntil : sym ? a.symUntil : `${effectivePose}:${a.clipStartTick}`),
@@ -3260,7 +3289,7 @@
           crystal: crystalActive,
           crystalBob: !reducedMotion && floor(tickIdx / 6) % 2 === 1,
           eyeScan: travelling ? heading : inspectState ? 0 : a.eyeScan || fx.glance,
-          noShadow: a.dragging || a.y < -2 || !!a.stackedOn,
+          noShadow: a.dragging || a.y < -2 || a.showMotion?.y < -2 || !!a.stackedOn,
           dir: travelling ? (heading<0?'left':'right') : a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
         });
         if (stableTower && (pose === 'feedCoffee' || pose === 'feedDonut')) {
@@ -3812,9 +3841,15 @@
 
     function endShow() {
       if (!scene) return;
+      const guest=scene.guest;
+      if(guest && guest.overrideUntil===scene.watchUntil) guest.overrideUntil=0;
       for (const id of scene.order) {
         const actor = actors[id];
         if (actor && actor.showClip === actor.overrideUntil) actor.overrideUntil = 0;
+        if (actor?.showMotion) {
+          actor.showMotion=null;
+          applyActorTransform(actor);
+        }
       }
       scene = null;
       options.onFeature?.(false);
@@ -3822,7 +3857,7 @@
     }
 
     function advanceShow(now) {
-      const elapsed = now - scene.start;
+      const elapsed = (now - scene.start)*scene.speed;
       if (elapsed >= scene.duration || reducedMotion || options.editingLayout || yieldMode !== 'none' ||
           scene.order.some(id => !actors[id] || actors[id].dragging || actors[id].stackedOn)) {
         endShow();
@@ -3833,19 +3868,19 @@
       if (scene.index === next) return;
       scene.index = next;
       const beat = scene.beats[next];
-      const duration = (scene.beats[next + 1]?.[0] ?? scene.duration) - elapsed + TICK;
+      const duration = ((scene.beats[next + 1]?.[0] ?? scene.duration) - elapsed)/scene.speed + TICK;
       for (const [i, id] of scene.order.entries()) {
         const actor = actors[id];
-        const peer = actors[scene.order[i === 2 ? 1 : i + 1]];
+        const peer = actors[scene.order[i === scene.order.length-1 ? i-1 : i+1]];
         const face = faceToward(actor, peer);
         startClip(actor, beat[i + 1], duration, { face, mirror: face === 'left', param: 1 });
         actor.showClip = actor.overrideUntil;
       }
     }
 
-    function beginShow(key, now) {
+    function beginShow(key, now, pair) {
       if (!troupe || disposed || reducedMotion || options.editingLayout || yieldMode !== 'none') return false;
-      const plan = troupe.plan(key, actors);
+      const plan = troupe.plan(key, actors, pair);
       if (!plan || plan.order.some(id => !activeIds.includes(id) || actors[id].dragging)) return false;
       cancelStack();
       endShow();
@@ -3858,30 +3893,63 @@
         actor.previewUntil = actor.symUntil = actor.extraUntil = 0;
         actor.seq = actor.seqThen = null;
       }
-      scene = { ...plan, start: now };
+      const speed=readBehavior().showSpeed/100;
+      scene = { ...plan, start: now, speed };
+      // A free spectator looks toward the pair. A working pet keeps its
+      // job, canvas and position even if it stands between the two players.
+      if (plan.duo) {
+        const guest=availableLeads(now,true).find(a=>!plan.order.includes(a.id));
+        if (guest) {
+          routes.delete(guest.id);
+          const midpoint=(actors[plan.order[0]].x+actors[plan.order[1]].x)/2;
+          startClip(guest,'gaze',plan.duration/speed,{face:guest.x<midpoint?'right':'left'});
+          scene.guest=guest;
+          scene.watchUntil=guest.overrideUntil;
+        }
+      }
       options.onFeature?.(true);
-      previousShow = key;
-      duetUntil = now + plan.duration;
-      nextRoam = max(nextRoam, duetUntil + 600);
-      nextWalk = max(nextWalk, duetUntil + 500);
-      nextShow = duetUntil + rand(21000, 36000);
-      recordInteraction('trio', key, now);
+      (plan.duo?duoQueue:trioQueue).seen(key);
+      triosInRow=plan.duo?0:triosInRow+1;
+      duetUntil = now + plan.duration/speed;
+      breatheUntil(duetUntil,rand(4000,6500));
+      nextShow = duetUntil + rand(24500, 39000);
+      recordInteraction(plan.duo?'duo':'trio', key, now);
       advanceShow(now);
       renderAllFrames(now);
       syncMotionRaf();
       return true;
     }
 
+    function availableLeads(now,automatic) {
+      return activeMainActors().filter(a=>!isWorking(a) && !a.dragging &&
+        (!automatic || (!a.ballisticActive && !a.leap && !a.stackedOn && a.y===0 &&
+          roamIdle(a)==='auto' && !(a.extraUntil>now || a.previewUntil>now || a.snackUntil>now))));
+    }
+    function choosePair(leads) {
+      const ordered=leads.slice().sort((a,b)=>a.x-b.x);
+      if(ordered.length<2)return null;
+      const i=floor(random()*(ordered.length-1));
+      return [ordered[i].id,ordered[i+1].id];
+    }
+    function inviteNeighbor(actor) {
+      if (!duos.length || !freeRoam || reducedMotion || travelling || stackPlan || isWorking(actor) ||
+          actor.stackedOn || actor.leap || actor.ballisticActive || findDirectRider(actor.id)) return false;
+      const neighbors=availableLeads(nowMs(),false).filter(other=>other!==actor && !other.stackedOn &&
+        !other.leap && !other.ballisticActive && !findDirectRider(other.id));
+      neighbors.sort((a,b)=>abs(a.x-actor.x)-abs(b.x-actor.x));
+      if (!neighbors.length) return false;
+      return beginShow(duoQueue.take(),nowMs(),[actor.id,neighbors[0].id]);
+    }
     function tryAutoShow(now) {
-      if (!showNames.length || now < nextShow || scene || duetUntil > now || stageBusy() || isWindowBlurred()) return false;
-      nextShow = now + 1800;
-      if (readBehavior().weights.theater <= 0 || !troupe.members.every(id => activeIds.includes(id))) return false;
-      if (troupe.members.some(id => {
-        const actor = actors[id];
-        return actor.ballisticActive || actor.leap || actor.y !== 0 || roamIdle(actor) !== 'auto' ||
-          actor.snackUntil > now || actor.previewUntil > now;
-      })) return false;
-      return beginShow(pickRoam(showNames.filter(name => name !== previousShow)), now);
+      if (!showNames.length || now<nextShow || now<quietUntil || scene || duetUntil>now ||
+          stackPlan || travelling || reducedMotion || streaming || hasError ||
+          options.editingLayout || isWindowBlurred() || readBehavior().weights.theater<=0) return false;
+      nextShow=now+1700;
+      const leads=availableLeads(now,true);
+      const full=troupe.members.every(id=>leads.includes(actors[id]));
+      if (full && (triosInRow===0 || triosInRow<2 && random()<.65)) return beginShow(trioQueue.take(),now);
+      const pair=choosePair(leads);
+      return pair && beginShow(duoQueue.take(),now,pair);
     }
 
     const THEATER_SCRIPTS = {
@@ -4826,6 +4894,7 @@
           ent.passHopUntilTick = tickIdx + 4;
           renderAllFrames();
         } else if (!petTriggered) {
+          if (evt.type==='pointerup' && evt.shiftKey && !evt.ctrlKey && inviteNeighbor(ent)) return;
           triggerPoke(ent, true);
         }
       };
@@ -5244,7 +5313,7 @@
       const beh = readBehavior();
       const roamBase = beh.roamMinutes * 60_000;
       cycleUntil = now + rand(roamBase * 0.9, roamBase * 1.1);
-      nextRoam = now + min(1100, beh.actionIntervalSec * 1000);
+      nextRoam = now + beh.actionIntervalSec * 1000;
       nextWalk = now + rand(beh.walkIntervalSec * 600, beh.walkIntervalSec * 1100);
       if (dozing) wakeUp();
     }
@@ -5588,17 +5657,17 @@
           actorsByPose.get(pose).push(ent);
         }
       }
-      if (troupe.length > 1) {
+      if (troupe.length > 1 && now>=quietUntil && now>=duetUntil) {
         const cat = troupe.find((ent) => ent.kind === 'cat');
-        for (const play of Object.keys(THEATER_SCRIPTS)) {
-          if (play === 'catRub' && (!cat || stageBusy() || duetUntil > now)) continue;
-          buckets.theater.push(() => {
-            const first = play === 'catRub' ? cat : pickRoam(troupe);
-            const second = pickRoam(troupe.filter((ent) => ent !== first));
-            runDuet(play, [first, second]);
-            recordInteraction('roamDuet', `${first.id}+${second.id}:${play}`, now);
-          });
-        }
+        buckets.theater.push(() => {
+          let play=classicQueue?.take() || pickRoam(Object.keys(THEATER_SCRIPTS));
+          if (play==='catRub' && (!cat || stageBusy())) play='chatGreet';
+          const first = play === 'catRub' ? cat : pickRoam(troupe);
+          const second = pickRoam(troupe.filter((ent) => ent !== first));
+          runDuet(play, [first, second]);
+          breatheUntil(duetUntil);
+          recordInteraction('roamDuet', `${first.id}+${second.id}:${play}`, now);
+        });
       }
       for (const [pose, actorsForPose] of actorsByPose) {
         addTo('gesture', actorsForPose, (target) => {
@@ -5613,10 +5682,14 @@
       const wMap = readBehavior().weights;
       const weightedBuckets = Object.entries(buckets)
         .filter(([, list]) => list.length > 0)
-        .map(([key, list]) => ({ value: list, weight: wMap[key] ?? 0 }))
+        .map(([key, list]) => ({ value: {key,list}, weight: wMap[key] ?? 0 }))
         .filter((item) => item.weight > 0);
-      const chosenBucket = pickWeighted(weightedBuckets);
-      if (chosenBucket?.length) pickRoam(chosenBucket)();
+      const choices=weightedBuckets.length>1 ? weightedBuckets.filter(e=>e.value.key!==previousBucket) : weightedBuckets;
+      const chosenBucket = pickWeighted(choices);
+      if (chosenBucket) {
+        previousBucket=chosenBucket.key;
+        pickRoam(chosenBucket.list)();
+      }
     }
 
     function advanceCycle(now, motionOnly = false) {
@@ -5685,7 +5758,6 @@
 
       if (motionOnly) { followWalkRoutes(now, width); return; }
       if (freeRoam && !towerTransfer && !airborne.length && performRandomAction(now)) return;
-      if (!towerTransfer && !airborne.length && tryAutoShow(now)) return;
       if (towerTransfer) {
         if (now >= towerTransfer.nextAt) {
           if (!launchTowerBatch(towerTransfer, now)) towerTransfer = null;
@@ -5699,12 +5771,12 @@
       if (now >= nextWalk) {
         const started = runRoamWalk(now, entities, width, reserved);
         const walkBase = readBehavior().walkIntervalSec * 1000;
-        nextWalk = now + (started ? rand(walkBase * 0.72, walkBase * 1.32) : 750);
-        if (started) return;
+        nextWalk = now + (started ? rand(walkBase * 0.82, walkBase * 1.18) : 950);
+        if (started) {nextRoam=max(nextRoam,now+720);return;}
       }
       if (now < nextRoam) return;
       const actBase = readBehavior().actionIntervalSec * 1000;
-      nextRoam = now + rand(actBase * 0.72, actBase * 1.32);
+      nextRoam = now + rand(actBase * 0.84, actBase * 1.16);
       runRoamMoment(now, entities, width, reserved);
     }
 
@@ -6211,7 +6283,7 @@
       if (random() < .5) order.reverse();
       stackPlan = {base, order, step:0, after:now, expires:now+14000};
       options.onFeature?.(true);
-      nextStack = now + rand(42000,69000);
+      nextStack = now + rand(54000,83000);
       recordInteraction('trioStack',base.id,now);
       advanceStack(now);
       renderAllFrames(now);
@@ -6243,9 +6315,10 @@
         plan.after = now + 380;
       } else {
         cancelStack();
-        nextWalk = now + 1700;
-        nextRoam = now + 800;
-        nextShow = max(nextShow,now+3000);
+        breatheUntil(now,rand(4700,7200));
+        nextWalk = now + 2800;
+        nextRoam = now + 1900;
+        nextShow = max(nextShow,quietUntil);
       }
     }
 
@@ -6266,21 +6339,32 @@
     }
 
     function performRandomAction(now) {
-      if (!troupe || reducedMotion || duetUntil>now || options.editingLayout) return false;
+      if (!troupe || reducedMotion || duetUntil>now || now<quietUntil || options.editingLayout) return false;
       const leads = troupe.members.map(id => actors[id]).filter(Boolean);
       const ready = leads.filter(a => !isWorking(a) && !a.stackedOn && !a.ballisticActive &&
         !a.dragging && !a.leap && !(a.extraUntil>now) && roamIdle(a)==='auto');
       if (!ready.length) return false;
       const weights = readBehavior().weights;
-      if (ready.length===3 && now>=nextStack && weights.jump>0) return stackTrio(now);
+      if (now>=nextStack && weights.jump>0 && leads.length===3 &&
+          leads.every(a=>!isWorking(a) && roamIdle(a)==='auto')) {
+        // Reserve a landing gap so a second toss or trick cannot indefinitely
+        // displace an overdue three-pet stack.
+        if (ready.length===3) return stackTrio(now);
+        nextRoam=max(nextRoam,now+600);
+        return false;
+      }
+      if (now>=nextShow && weights.theater>0 && ready.length>=2 && tryAutoShow(now)) return true;
       if (now >= nextSolo && weights.gesture > 0 && activity) {
-        nextSolo = now+rand(12000,20000);
-        extra(pickRoam(ready),random()<.5?'juggle':'moonwalk',now);
+        nextSolo = now+rand(16000,26000);
+        const actor=pickRoam(ready.length>1?ready.filter(a=>a.id!==previousSolo):ready);
+        previousSolo=actor.id;
+        extra(actor,soloQueue.take(),now);
+        breatheUntil(now+3400);
         return true;
       }
       if (now >= nextGroup && ready.length===3 && weights.theater>0 && !stageBusy()) {
-        nextGroup = now+rand(19000,34000);
-        const action = pickRoam(['wave','coffee','cheer']);
+        nextGroup = now+rand(31000,49000);
+        const action = teamQueue.take();
         playTeam(action);
         return true;
       }
@@ -6297,6 +6381,7 @@
       nextShow = max(nextShow,now+4400);
       nextRoam = nextWalk = now+3200;
       duetUntil = now+3200;
+      breatheUntil(duetUntil);
       recordInteraction('team-'+action,members.map(a=>a.id).join(','),now);
       members.forEach((member,index) => later(index*210,()=>{
         if (serial !== cueSerial || disposed || member.dragging || getEnt(member.id)!==member ||
@@ -6389,7 +6474,7 @@
           // not dislodge a rider in a tower the user explicitly requested.
           if (Object.keys(jobs).some(id => !working[id])) {
             cancelStack();
-            endShow();
+            if(scene?.order.some(id=>jobs[id] && !working[id])) endShow();
             duetSerial++;
             cueSerial++;
           }
@@ -6413,8 +6498,9 @@
             }
           } else if (!travelling && wasWalking) {
             walkOrder=[];
-            nextWalk=now+2200;
-            nextRoam=now+750;
+            nextWalk=now+3000;
+            nextRoam=now+1800;
+            quietUntil=max(quietUntil,now+3900);
           }
           for (const actor of activeMainActors()) {
             const id = actor.id;
@@ -6598,11 +6684,19 @@
       },
       teamCue(action) {
         if (disposed || options.editingLayout || reducedMotion) return;
+        if (action==='shuffleShow') {
+          const ready=availableLeads(nowMs(),false);
+          if (troupe.members.every(id=>ready.includes(actors[id])) && random()<.62) action=trioQueue.take();
+          else if(ready.length>=2)action=duoQueue.take();
+          else return;
+        }
         if (showNames.includes(action)) {
-          if (!troupe.members.every(id => activeIds.includes(id))) return;
+          const duo=duos.includes(action);
+          const pair=duo && choosePair(availableLeads(nowMs(),false));
+          if (duo ? !pair : !troupe.members.every(id => activeIds.includes(id))) return;
           if (allActiveEnts().some(e => e.dragging)) return;
           if (towerTransfer || allActiveEnts().some(e => e.leap || e.stackedOn || e.ballisticActive)) this.triggerDemo('unstack');
-          beginShow(action, nowMs());
+          beginShow(action, nowMs(),pair);
           return;
         }
         if (!['wave', 'coffee', 'cheer', 'rest'].includes(action)) return;
@@ -6908,7 +7002,7 @@
             domTransformSkips: perfStats.domTransformSkips,
           },
           lastInteraction: { ...lastInteraction },
-          scene: scene && { key: scene.key, beat: scene.index },
+          scene: scene && { key:scene.key,beat:scene.index,order:[...scene.order],speed:scene.speed,offsets:scene.offsets },
           jobs:{...working},
           stackStep:stackPlan?.step ?? null,
           minis: miniCrabs.map((mc) => ({

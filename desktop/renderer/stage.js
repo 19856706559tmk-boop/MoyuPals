@@ -261,6 +261,7 @@ function createStage(element) {
     const count = (state?.actors.length ?? 0) + (state?.minis.length ?? 0);
     return {
       dozing: state?.dozing === true,
+      freeActors: state?.actors.filter(a=>!state.jobs[a.id]).length ?? 0,
       tower: Boolean(state?.towers.length),
       fullTower: state?.towers.some((members) => members.length === count) === true,
     };

@@ -16,6 +16,7 @@ import { features } from '../desktop/pals.cjs';
 import activity from '../shared/activity.js';
 import rig from '../shared/dual-mascot-rig.js';
 import troupe from '../shared/troupe.js';
+import behavior from '../desktop/behavior.cjs';
 import { Translator } from '../shared/translator.mjs';
 
 const read = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
@@ -46,9 +47,37 @@ test('All saved casts start with exactly three leads and preserve props and pers
   assert.equal(troupe.opening().mascot, troupe.roster);
 });
 
-test('Six trio scenes have three coordinated parts and draw their props within the stage', () => {
+test('The default is calmer, and custom pacing survives upgrades and restarts',()=>{
+  const old={actionIntervalSec:1.3,walkIntervalSec:5,restMinutes:7};
+  const next=behavior.migrateBehavior(old);
+  assert.equal(next.actionIntervalSec,1.7);
+  assert.equal(next.walkIntervalSec,6);
+  assert.equal(next.showSpeed,85);
+  assert.equal(next.restMinutes,7);
+  const custom={actionIntervalSec:2.5,walkIntervalSec:7.5};
+  assert.equal(behavior.migrateBehavior(custom).actionIntervalSec,2.5);
+  const explicit={...old,showSpeed:95};
+  assert.equal(behavior.migrateBehavior(explicit).actionIntervalSec,1.3);
+  assert.deepEqual(behavior.migrateBehavior(next),next);
+});
+
+test('Every scene in a family plays once before any repeat, even across the boundary',()=>{
+  for(const family of [troupe.titles,troupe.duetTitles]){
+    const keys=Object.keys(family);
+    const queue=troupe.rotation(keys,()=>.5);
+    let previous=null;
+    for(let round=0;round<6;round++){
+      const seen=keys.map(()=>queue.take());
+      assert.notEqual(previous,seen[0]);
+      assert.equal(new Set(seen).size,keys.length);
+      previous=seen.at(-1);
+    }
+  }
+});
+
+test('Twelve trio scenes have coordinated parts and keep the props within the stage', () => {
   const actors = { cat:{x:320}, clawd:{x:530}, dragon:{x:60} };
-  assert.equal(Object.keys(troupe.titles).length,6);
+  assert.equal(Object.keys(troupe.titles).length,12);
   assert.equal(troupe.plan('band', {cat:actors.cat}),null);
   for (const key of Object.keys(troupe.titles)) {
     const plan = troupe.plan(key,actors);
@@ -71,9 +100,48 @@ test('Six trio scenes have three coordinated parts and draw their props within t
         assert.ok(frame);
       }
     }
-    for (let ms=0;ms<plan.duration;ms+=50) troupe.paint(fake,key,ms,xs,155);
+    for (let ms=0;ms<plan.duration;ms+=50) {
+      plan.offsets=troupe.motion(plan,ms,xs,600);
+      troupe.paint(fake,key,ms,plan.offsets.map(o=>o.x),155,plan);
+    }
     assert.ok(points.size>100,key);
   }
+});
+
+test('Two-pet choreography works either side of a busy partner and in a two-pet cast',()=>{
+  const actors={clawd:{x:56},cat:{x:202},dragon:{x:362}};
+  assert.equal(Object.keys(troupe.duetTitles).length,6);
+  assert.equal(troupe.plan('five',{clawd:actors.clawd}),null);
+  for(const key of Object.keys(troupe.duetTitles))for(const pair of [['clawd','cat'],['clawd','dragon'],['dragon','cat']]){
+    const plan=troupe.plan(key,actors,pair);
+    assert.equal(plan.split,pair.includes('dragon')&&pair.includes('clawd'));
+    assert.equal(plan.order.length,2);
+    assert.equal(plan.beats[0][0],0);
+    for(const [i,row] of plan.beats.entries()) {
+      assert.equal(row.length,3);
+      assert.ok(row[0]<plan.duration && (!i||row[0]>plan.beats[i-1][0]));
+    }
+    const xs=plan.order.map(id=>actors[id].x);
+    let drawings=0;
+    const fake={fillRect(x,y,w,h){
+      assert.ok(x>=0&&x+w<=408&&y>=0&&y+h<=160,key+' '+[x,y,w,h]);
+      drawings++;
+    }};
+    for(let ms=0;ms<plan.duration;ms+=40){
+      plan.offsets=troupe.motion(plan,ms,xs,408);
+      troupe.paint(fake,key,ms,plan.offsets.map(p=>p.x),156,plan);
+    }
+    assert.ok(drawings>100,key);
+  }
+});
+
+test('The rope clears the jumping pet and the photo finishes at the original positions',()=>{
+  const actors={clawd:{x:119},cat:{x:213},dragon:{x:342}};
+  const xs=[119,213,342];
+  const rope=troupe.plan('rope',actors);
+  for(let i=0;i<4;i++)assert.ok(troupe.motion(rope,1530+i*1100,xs,408)[1].y<=-35);
+  const photo=troupe.plan('photo',actors);
+  assert.deepEqual(troupe.motion(photo,photo.duration,xs,408).map(o=>o.x),xs);
 });
 
 test('Missing context is unknown. Never invent a maximum for a real token count', () => {

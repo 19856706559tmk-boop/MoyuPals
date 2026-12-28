@@ -97,7 +97,8 @@ function features({ data, send, app, host, ipcMain, fromSettings, onStage = () =
   }
 
   function signal(action) {
-    if (['wave','coffee','cheer'].includes(action) || Object.hasOwn(troupe.titles,action)) send('pal-cue',action);
+    if (['wave','coffee','cheer','shuffleShow'].includes(action) ||
+        Object.hasOwn(troupe.titles,action) || Object.hasOwn(troupe.duetTitles,action)) send('pal-cue',action);
   }
   ipcMain.handle('pal-status', event => {
     if (!fromSettings(event)) throw Error('Unknown window');

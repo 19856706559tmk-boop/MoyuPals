@@ -5,6 +5,7 @@ const timings = [
   { key: 'restMinutes', label: '默认布局休息时长', min: 0.5, max: 20, step: 0.5, unit: '分钟' },
   { key: 'actionIntervalSec', label: '动作与特效切换间隔', min: 0.5, max: 10, step: 0.1, unit: '秒' },
   { key: 'walkIntervalSec', label: '散步换位间隔', min: 1, max: 20, step: 0.5, unit: '秒' },
+  { key: 'showSpeed', label: '双宠和三宠演出速度', min: 65, max: 120, step: 5, unit: '%' },
 ];
 const weights = {
   gesture: '日常表情与专属动作', effect: '角色头顶特效展示', jump: '跳跃与三宠叠罗汉',
@@ -16,7 +17,7 @@ const presets = {
   balanced: {
     label: '均衡默认',
     value: {
-      roamMinutes: 9.5, restMinutes: 4.5, actionIntervalSec: 1.3, walkIntervalSec: 4.8,
+      roamMinutes: 9.5, restMinutes: 4.5, actionIntervalSec: 1.7, walkIntervalSec: 6, showSpeed:85,
       weights: { gesture: 50, effect: 40, jump: 45, toss: 20, snack: 30, theater: 45, rainbow: 35 },
       symbolWeights: { original: 25, heart: 25, spark: 25, note: 25 },
     },
@@ -24,7 +25,7 @@ const presets = {
   lively: {
     label: '热闹活泼',
     value: {
-      roamMinutes: 15, restMinutes: 2, actionIntervalSec: 0.8, walkIntervalSec: 2.5,
+      roamMinutes: 15, restMinutes: 2, actionIntervalSec: 0.8, walkIntervalSec: 2.5, showSpeed:100,
       weights: { gesture: 60, effect: 55, jump: 70, toss: 35, snack: 40, theater: 75, rainbow: 55 },
       symbolWeights: { original: 25, heart: 30, spark: 30, note: 15 },
     },
@@ -32,7 +33,7 @@ const presets = {
   calm: {
     label: '安静陪伴',
     value: {
-      roamMinutes: 5, restMinutes: 8, actionIntervalSec: 3.5, walkIntervalSec: 9,
+      roamMinutes: 5, restMinutes: 8, actionIntervalSec: 3.5, walkIntervalSec: 9, showSpeed:75,
       weights: { gesture: 55, effect: 30, jump: 15, toss: 0, snack: 35, theater: 25, rainbow: 20 },
       symbolWeights: { original: 40, heart: 25, spark: 20, note: 15 },
     },
@@ -40,7 +41,7 @@ const presets = {
   fxShow: {
     label: '特效狂欢',
     value: {
-      roamMinutes: 12, restMinutes: 2.5, actionIntervalSec: 0.9, walkIntervalSec: 4,
+      roamMinutes: 12, restMinutes: 2.5, actionIntervalSec: 0.9, walkIntervalSec: 4, showSpeed:95,
       weights: { gesture: 25, effect: 95, jump: 30, toss: 10, snack: 25, theater: 45, rainbow: 90 },
       symbolWeights: { original: 15, heart: 35, spark: 35, note: 15 },
     },
@@ -65,4 +66,14 @@ function normalizeBehavior(input) {
 }
 
 for (const preset of Object.values(presets)) preset.value = normalizeBehavior(preset.value);
-module.exports = { timings, weights, symbolWeights, presets, normalizeBehavior };
+function migrateBehavior(saved) {
+  if (!saved || saved.showSpeed !== undefined) return normalizeBehavior(saved);
+  const next=normalizeBehavior(saved);
+  // The previous 4.8s walk preset was rounded to 5s by the half-second slider.
+  if (next.actionIntervalSec === 1.3 && next.walkIntervalSec === 5) {
+    next.actionIntervalSec=presets.balanced.value.actionIntervalSec;
+    next.walkIntervalSec=presets.balanced.value.walkIntervalSec;
+  }
+  return next;
+}
+module.exports = { timings, weights, symbolWeights, presets, normalizeBehavior, migrateBehavior };

@@ -25,7 +25,7 @@ const settingsUrl = uiURL('settings.html');
 const allowedFiles = new Set(['overlay.html','stage.css','stage.js','overlay.js','theme.css','theme.js',
   'settings.html','settings.css','settings.js','../../shared/dual-mascot-rig.js','../../shared/troupe.js',
   '../../shared/activity.js','../../shared/roster.js'].map(uiURL));
-const { normalizeBehavior, timings, weights, symbolWeights, presets } = require('./behavior.cjs');
+const { normalizeBehavior, migrateBehavior, timings, weights, symbolWeights, presets } = require('./behavior.cjs');
 const miniIds = ['cowboy', 'shades', 'wizard'];
 const actorIds = ['clawd', 'cat', 'dragon', 'whale', ...miniIds];
 const appearanceChoices = { original: '原版像素', soft: '柔光' };
@@ -159,8 +159,8 @@ function readConfig() {
     if (error instanceof SyntaxError) return normalizeConfig();
     if (error.code !== 'ENOENT') throw error;
   }
-  const next = normalizeConfig(troupe.opening(stored));
-  if (!stored?.behavior || stored.mascot !== next.mascot || stored.minis?.length) writeConfig(next);
+  const next = normalizeConfig({ ...troupe.opening(stored), behavior:migrateBehavior(stored?.behavior) });
+  if (stored?.behavior?.showSpeed === undefined || stored.mascot !== next.mascot || stored.minis?.length) writeConfig(next);
   return next;
 }
 
@@ -348,6 +348,7 @@ function openCompanionMenu(id, x, y, context) {
   const present = actorIds.filter(checked);
   const count = present.length;
   const fullTrio = troupe.members.every(checked);
+  const canPair = (context?.freeActors ?? 0) >= 2;
   const setPresent = (actor, enabled) => {
     if (!actorIds.includes(actor) || checked(actor) === enabled) return;
     if (!enabled && actorIds.filter(checked).length===1) return exitAll();
@@ -397,6 +398,7 @@ function openCompanionMenu(id, x, y, context) {
     { ...team('醒醒啦', 'wake'), random: context?.dozing === true },
   ];
   const chooseInteraction = () => {
+    if (canPair && Math.random()<.7) { pals.signal('shuffleShow'); return; }
     const usable = interactions.filter((item) => item.enabled !== false && item.random !== false);
     const chosen = usable[Math.floor(Math.random() * usable.length)];
     if (!chosen) return;
@@ -405,6 +407,9 @@ function openCompanionMenu(id, x, y, context) {
   const teamMenu = {
     label: '伙伴互动',
     submenu: [
+      { label: '双宠小剧场', enabled:canPair, hint:'按住 Shift 单击一只空闲搭子，可邀请最近的伙伴', submenu: Object.entries(troupe.duetTitles).map(([key,label])=>({
+        label, click:()=>pals.signal(key),
+      })) },
       { label: '三宠小剧场', enabled:fullTrio, submenu: Object.entries(troupe.titles).map(([key, label]) => ({
         label, click: () => pals.signal(key),
       })) },

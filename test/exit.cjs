@@ -86,6 +86,13 @@ if (!process.versions.electron) {
       assert.equal(choices.at(-1),'全部退出');
       await pick(choices[0]);
     };
+    const menus=await menu('cat','伙伴互动');
+    assert.ok(menus.includes('双宠小剧场')&&menus.includes('三宠小剧场'));
+    await pick('双宠小剧场');
+    await pick('羽毛球对打');
+    const pair=await run(()=>stage.snapshot().scene);
+    assert.equal(pair.key,'shuttle');
+    assert.ok(!pair.order.includes('dragon'));
     await exitOne('dragon');
     assert.deepEqual(await cast(),['cat','clawd']);
     assert.equal((await run(()=>stage.snapshot().jobs)).dragon,undefined);

@@ -162,3 +162,7 @@ initialization. Added rendering and multi-window regression tests.
 
 MoyuPals 1.5.0, 2026-12-28. Added per-pet and whole-team exit actions,
 session-only dismissal, clean launcher shutdown and a local restart shortcut.
+
+MoyuPals 1.6.0, 2026-12-28. Added six two-pet and six three-pet performances,
+coordinated movement and original pixel props, a partner invitation shortcut,
+separate shuffled playlists, adjustable show speed and calmer idle timings.
