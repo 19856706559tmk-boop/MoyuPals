@@ -24,6 +24,29 @@ function createStage(element) {
     keepTowerSilhouettes:true, prismTower:true, freeRoam:true, retainFrameWhenHidden:true,
     eco: () => power.eco, onFeature: value => companion.stageBusy(value)
   };
+  // Copy only the pet's small pixel canvas, never any desktop content.
+  let buffer,ctx;
+  mountOptions.lift=(id,grip,near)=>companion.lift(id,grip,near);
+  mountOptions.paintPet=(ent,cx,busy)=>{
+    const mini=ent.kind==='mini', width=mini?40:96,height=mini?32:84;
+    if(!buffer){
+      buffer=document.createElement('canvas');
+      buffer.width=96;buffer.height=84;
+      ctx=buffer.getContext('2d',{willReadFrequently:true});
+      ctx.imageSmoothingEnabled=false;
+    }
+    ctx.clearRect(0,0,width,height);
+    ctx.save();
+    if(ent.outside.action==='dangle' && ent.outside.dir) {
+      ctx.translate(width/2,height-5);
+      ctx.rotate(-ent.outside.dir*.12);
+      ctx.translate(-width/2,5-height);
+    }
+    ctx.drawImage(ent.canvas,0,0,width,height);
+    ctx.restore();
+    if(ent.actionLayer && !ent.actionLayer.hidden)ctx.drawImage(ent.actionLayer,0,0,width,height);
+    companion.paintPet(ent.id,{cx,busy,width,height,data:ctx.getImageData(0,0,width,height).data});
+  };
   function applyPower() {
     element.toggleAttribute('data-away', !power.active);
     element.dataset.host = power.kind || '';
@@ -269,6 +292,8 @@ function createStage(element) {
 
   return {
     update, arrange, setObstacle, teamAction, beginLayout, getLayout, endLayout, interactionState,
+    outside: msg=>rig?.outside(msg),
+    encounter: event=>rig?.encounter(event),
     snapshot: () => rig?.getLayoutSnapshot(),
     cycleStatus: () => rig?.getCycleStatus(),
     characterAction: (id, action) => rig?.performCharacter(id, action),

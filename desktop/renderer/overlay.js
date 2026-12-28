@@ -156,7 +156,6 @@ let guiding = null;
 function setDragPointer(id) {
   if (dragPointer === id) return;
   dragPointer = id;
-  document.documentElement.toggleAttribute('data-pointer-drag', id !== null);
   companion.overlayDrag(id !== null);
 }
 
@@ -197,8 +196,16 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
   }, true);
 }
 document.addEventListener('visibilitychange', () => { guiding=null; setDragPointer(null); });
+companion.onOutside(msg=>{
+  if(msg.action==='released') { guiding=null; setDragPointer(null); }
+  else stage.outside(msg);
+});
+companion.onEncounter(value=>stage.encounter(value));
 
 companion.onMenuOpen(openMenu);
+companion.onMenuCheck(({x,y})=>{
+  if(!menu.hidden && !document.elementFromPoint(x,y)?.closest('#companion-menu,'+actorSelector))closeMenu();
+});
 companion.onMenuClose(() => closeMenu(false));
 companion.onConfig((config) => { stage.update(config); if (cycleTimer) reportCycle(); });
 companion.onObstacle((obstacle) => stage.setObstacle(obstacle));

@@ -92,11 +92,55 @@ internal static class ComposerBounds
     // One managed runtime for every client. Each window retains its own
     // automation objects on its own MTA thread so a slow client cannot
     // hold up the other windows or share their state.
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string className, string title);
+    // Only ask Explorer for the rectangles of desktop icons. Do not request
+    // names, paths or images, and never invoke a shell action.
+    private static string DesktopRects()
+    {
+        IntPtr root = IntPtr.Zero;
+        for (int i=0; i<4096; i++) {
+            root = FindWindowEx(IntPtr.Zero, root, null, null);
+            if (root == IntPtr.Zero) break;
+            IntPtr view = FindWindowEx(root, IntPtr.Zero, "SHELLDLL_DefView", null);
+            if (view == IntPtr.Zero) continue;
+            IntPtr list = FindWindowEx(view, IntPtr.Zero, "SysListView32", null);
+            if (list == IntPtr.Zero) continue;
+            var desktop = AutomationElement.FromHandle(list);
+            var cache = new CacheRequest();
+            cache.Add(AutomationElement.BoundingRectangleProperty);
+            cache.AutomationElementMode = AutomationElementMode.None;
+            var result = new List<string>();
+            using (cache.Activate()) {
+                var icons = desktop.FindAll(TreeScope.Children, new PropertyCondition(
+                    AutomationElement.ControlTypeProperty, ControlType.ListItem));
+                foreach (AutomationElement item in icons) {
+                    Rect r = item.Cached.BoundingRectangle;
+                    if (!r.IsEmpty && r.Width>0 && r.Height>0) result.Add(Serialize(r));
+                    if (result.Count>=512) break;
+                }
+            }
+            return "["+String.Join(",",result)+"]";
+        }
+        return "[]";
+    }
+    private static int readingIcons;
     private static void Serve()
     {
         var readers=new Dictionary<long,WindowReader>();
         string line;
         while ((line=Console.ReadLine())!=null) {
+            if (line=="icons") {
+                if (Interlocked.Exchange(ref readingIcons,1)==0) ThreadPool.QueueUserWorkItem(delegate {
+                    string value="[]";
+                    try { value=DesktopRects(); }
+                    catch (Exception) { }
+                    Interlocked.Exchange(ref readingIcons,0);
+                    try { Console.WriteLine("icons "+value); }
+                    catch (System.IO.IOException) { }
+                });
+                continue;
+            }
             var pair=line.Split(' ');
             long channel,handle;
             if (pair.Length!=2 || !long.TryParse(pair[0],out channel) ||

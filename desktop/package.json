@@ -1,6 +1,6 @@
 {
   "name": "moyupals-desktop",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "private": true,
   "main": "main.cjs",
   "description": "摸鱼搭子 · Antigravity、Codex、ChatGPT 和 Claude 共用的三只像素伙伴",
@@ -12,6 +12,8 @@
     "start": "electron .",
     "prestart": "node native/build.cjs",
     "test:stage": "electron ../test/stage.cjs",
+    "test:ensemble": "electron ../test/ensemble.cjs",
+    "test:surface": "electron ../test/surface.cjs",
     "test:frames": "electron ../test/frames.cjs",
     "test:windows": "electron ../test/windows.cjs",
     "test:exit": "node ../test/exit.cjs"

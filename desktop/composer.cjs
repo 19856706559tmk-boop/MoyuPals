@@ -17,6 +17,25 @@ function toRect(value) {
 // Each window keeps an independent channel on a single UI Automation helper.
 // Detach channels independently and discard responses from previous workers.
 let helper, nextChannel = 0, retryAt = 0, failures = 0;
+let icons=[], lastQuery=-Infinity, sampled=-Infinity, retire;
+function desktopIcons() {
+  const now=Date.now();
+  if(!helper && now>=retryAt && now-lastQuery>9000)start();
+  if(helper && now-lastQuery>9000) {
+    lastQuery=now;
+    helper.stdin.write('icons\n');
+    // An Antigravity-only session may have no active composer channels.
+    // Release the helper after a one-off geometry query in that case.
+    clearTimeout(retire);
+    if(!subscribers.size)retire=setTimeout(()=>{
+      if(subscribers.size)return;
+      const child=helper;
+      helper=undefined;
+      child?.kill();
+    },3500).unref();
+  }
+  return now-sampled<16000 ? icons : [];
+}
 const subscribers = new Map();
 function start() {
   const child = spawn(path.join(__dirname, 'native', 'ComposerBounds.exe'), ['--shared'], {
@@ -39,6 +58,11 @@ function start() {
     if (helper!==child) return;
     const sep=line.indexOf(' ');
     if (sep<1) return;
+    if (line.startsWith('icons ')) {
+      try { icons=JSON.parse(line.slice(sep+1)).map(toRect).filter(Boolean); sampled=Date.now(); }
+      catch { icons=[]; }
+      return;
+    }
     const notify=subscribers.get(Number(line.slice(0,sep)));
     if (notify) notify(line.slice(sep+1));
   });
@@ -147,4 +171,4 @@ function trackComposer(onChange) {
   };
 }
 
-module.exports = { trackComposer };
+module.exports = { trackComposer, desktopIcons };

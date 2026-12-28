@@ -25,6 +25,29 @@ const getWindowProcess = user32.func('uint32_t __stdcall GetWindowThreadProcessI
 const getClientRect = user32.func('int __stdcall GetClientRect(void *window, _Out_ PrismRect *rect)');
 const clientToScreen = user32.func('int __stdcall ClientToScreen(void *window, _Inout_ PrismPoint *point)');
 const getWindowRect = user32.func('int __stdcall GetWindowRect(void *window, _Out_ PrismRect *rect)');
+const frameBounds = dwm.func('long __stdcall DwmGetWindowAttribute(void *window, uint32_t attribute, _Out_ PrismRect *value, uint32_t size)');
+const getPoint = user32.func('int __stdcall GetCursorPos(_Out_ PrismPoint *point)');
+const keyState = user32.func('int16_t __stdcall GetAsyncKeyState(int key)');
+const metrics = user32.func('int __stdcall GetSystemMetrics(int key)');
+function pointer() {
+  const p={};
+  return getPoint(p) ? p : null;
+}
+function pressed() {return keyState(metrics(23)?2:1)<0;}
+
+// Preserve Z order for occlusion. No window text or screen capture is needed.
+function ledges() {
+  const items=[];
+  enumWindows(h=>{
+    if (!isVisible(h)||isIconic(h)||!isMainSurface(h)) return 1;
+    const hidden=[0], r={};
+    if (!getDwmColor(h,14,hidden,4) && hidden[0]) return 1;
+    if (frameBounds(h,9,r,16)!==0 && !getWindowRect(h,r)) return 1;
+    if(r.right-r.left>=128 && r.bottom-r.top>=72)items.push({...r,handle:h});
+    return items.length<100?1:0;
+  },0);
+  return items;
+}
 
 const getDwmColor = dwm.func('long __stdcall DwmGetWindowAttribute(void *window, uint32_t attribute, _Out_ uint32_t *value, uint32_t size)');
 const windowAt = user32.func('void * __stdcall WindowFromPoint(PrismPoint point)');
@@ -215,6 +238,6 @@ function watchMenuMouseDown(window, onPress) {
   };
 }
 
-module.exports = { clientTheme, clientFrame, clientWindows, identifyClient, isClientWindowOpen, moveStage, hasAdapter,
+module.exports = { clientTheme, clientFrame, clientWindows, identifyClient, isClientWindowOpen, moveStage, hasAdapter, pointer, pressed, ledges,
   isClientVisible, watchClientWindow, keepOffTaskbar, watchMenuMouseDown,
   isForeground: client => !!client && getForegroundWindow() === client.handle };

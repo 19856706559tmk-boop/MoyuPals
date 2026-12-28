@@ -8,13 +8,14 @@ const { stations } = require('./stations.cjs');
 const { names, createFollower } = require('./travel.cjs');
 const { width:stageWidth,height:stageHeight,displaysFor,nearest,stageAt } = require('./layout.cjs');
 const { createWalker } = require('./walk.cjs');
+const { outings } = require('./outings.cjs');
 const rosterFile = path.resolve(__dirname, '..', 'shared', 'roster.js');
 const troupe = require('../shared/troupe.js');
 const { localDir } = require('../shared/profile.cjs');
 
 const enabled = new Set(Object.keys(names).filter(name => process.argv.includes('--'+name)));
 if (!enabled.size) for (const name of Object.keys(names)) enabled.add(name);
-let pals;
+let pals, field, lastHand, lastLandmark, lastApproach=0, outsideMenu, visibleClients=[];
 const { encodeMascotSpec, parseMascotSpec } = require(rosterFile);
 
 // Serve only the bundled local files. No fetch stack or second sprite catalogue
@@ -166,10 +167,12 @@ function readConfig() {
 
 function setConfig(patch) {
   const next = normalizeConfig({ ...config, ...patch });
+  const recast=next.mascot!==config.mascot || next.minis.join()!==config.minis.join();
   // Changing the cast only affects this session. Keep saved layouts and preferences.
   if (Object.keys(patch).some(key => key !== 'mascot' && key !== 'minis')) writeConfig(troupe.opening(next));
   config = next;
   send('config', config);
+  if(recast)field?.refresh(onStage);
   if (patch.mascot !== undefined || patch.minis !== undefined) pals?.power();
   return config;
 }
@@ -211,6 +214,17 @@ function syncPointerPolling() {
 function pollPointer() {
   if (!overlay || overlay.isDestroyed()) return;
   const point = overlay.isVisible() && !capturing && !activeMenu && localPointer();
+  if(point && !editingLayout && !stageBusy && !outsideMenu && pals?.prefs.interact && !reducedMotion){
+    const now=performance.now();
+    if(!lastHand || now-lastHand.t>95) {
+      const speed=lastHand ? Math.hypot(point.x-lastHand.x,point.y-lastHand.y)/(now-lastHand.t) : 0;
+      if((!lastHand || speed>.025) && now-lastApproach>160) {
+        send('encounter',{...point,y:point.y-stageHeight+(lastBox?.inset||0),speed,type:'mouse'});
+        lastApproach=now;
+      }
+      lastHand={...point,t:now};
+    }
+  } else lastHand=null;
   if (!point) {
     lastPolledX = lastPolledY = NaN;
     pendingPointer = null;
@@ -308,6 +322,7 @@ function createOverlay() {
   });
   syncMouseInput();
   overlay.on('hide', () => {
+    field?.clear();
     capturing = false;
     pointerHit = false;
     pendingPointer = null;
@@ -316,6 +331,16 @@ function createOverlay() {
   });
   keepOffTaskbar(overlay.getNativeWindowHandle());
   overlayHandle=overlay.getNativeWindowHandle().readBigUInt64LE(0);
+  field=outings({owner:overlayHandle,displays:()=>displays,stage:()=>lastBox,send,
+    prefs:()=>({...pals.prefs,reduce:reducedMotion,still:id=>config.presentation[id]?.idle==='still'}),
+    menu:pet=>openCompanionMenu(pet.id,0,0,{freeActors:actorIds.filter(onStage).length},pet),
+    release:()=>{
+      capturing=false;
+      send('outside-state',{action:'released'});
+      pollPointer();
+    },
+    guide:p=>field.gather(()=>{walker.request('to',p);placeOverlay();}),
+  });
   overlay.setAlwaysOnTop(true, 'floating');
   return overlay.loadURL(overlayUrl);
 }
@@ -341,7 +366,7 @@ function exitAll() {
   } else app.quit();
 }
 
-function openCompanionMenu(id, x, y, context) {
+function openCompanionMenu(id, x, y, context, away=null) {
   if (editingLayout || !overlay?.isVisible()) return;
   syncTheme(true);
   const checked = onStage;
@@ -387,7 +412,8 @@ function openCompanionMenu(id, x, y, context) {
   const radioRows = (choices, value, choose) => Object.entries(choices).map(([key, label]) => ({
     label, type: 'radio', checked: value === key, click: () => choose(key),
   }));
-  const team = (label, command, enabled = true) => ({ label, enabled, click: () => send('team-action', command) });
+  const team = (label, command, enabled = true) => ({ label, enabled, click: () => field.gather(()=>send('team-action', command)) });
+  const play=key=>field.gather(()=>pals.signal(key));
   const interactions = [
     { label: '三宠叠罗汉', enabled:fullTrio, random: !context?.fullTower, click: () => arrange('stack') },
     { ...team('落地集合', 'unstack'), random: context?.tower === true },
@@ -398,7 +424,7 @@ function openCompanionMenu(id, x, y, context) {
     { ...team('醒醒啦', 'wake'), random: context?.dozing === true },
   ];
   const chooseInteraction = () => {
-    if (canPair && Math.random()<.7) { pals.signal('shuffleShow'); return; }
+    if (count>=2 && Math.random()<.7) { play('shuffleShow'); return; }
     const usable = interactions.filter((item) => item.enabled !== false && item.random !== false);
     const chosen = usable[Math.floor(Math.random() * usable.length)];
     if (!chosen) return;
@@ -407,15 +433,17 @@ function openCompanionMenu(id, x, y, context) {
   const teamMenu = {
     label: '伙伴互动',
     submenu: [
+      {label:'全员一起玩',enabled:count>=2,hint:'当前登场的搭子一起参加，工作提示保留',
+        submenu:Object.entries(troupe.groupTitles).map(([key,label])=>({label,click:()=>play(key)}))},
       { label: '双宠小剧场', enabled:canPair, hint:'按住 Shift 单击一只空闲搭子，可邀请最近的伙伴', submenu: Object.entries(troupe.duetTitles).map(([key,label])=>({
-        label, click:()=>pals.signal(key),
+        label, click:()=>play(key),
       })) },
       { label: '三宠小剧场', enabled:fullTrio, submenu: Object.entries(troupe.titles).map(([key, label]) => ({
-        label, click: () => pals.signal(key),
+        label, click: () => play(key),
       })) },
-      { label: '接力招手', click: () => pals.signal('wave') },
-      { label: '一起喝咖啡', click: () => pals.signal('coffee') },
-      { label: '全队庆祝', click: () => pals.signal('cheer') },
+      { label: '接力招手', click: () => play('wave') },
+      { label: '一起喝咖啡', click: () => play('coffee') },
+      { label: '全队庆祝', click: () => play('cheer') },
       { type: 'separator' },
       { label: '随机互动', click: chooseInteraction },
       ...interactions.map(({ random, ...item }) => item),
@@ -423,6 +451,7 @@ function openCompanionMenu(id, x, y, context) {
     ],
   };
   const actions = [{ label: '编辑默认布局…', click: () => {
+    field.clear();
     editingLayout = true;
     send('edit-layout');
   } }, { label: '自定义设置…', click: openSettings }];
@@ -480,9 +509,14 @@ function openCompanionMenu(id, x, y, context) {
     );
   }
   const habitatMenu = { label: '摆件', submenu: radioRows(habitatChoices, config.habitat, habitat => setConfig({ habitat })) };
-  const guide = (type,value) => { walker.request(type,value); placeOverlay(); };
+  const guide = (type,value) => field.gather(()=>{ walker.request(type,value); placeOverlay(); });
+  const destinations=field.destinations(walker.state().at,visibleClients);
   const walks = [
+    {label:'叫回散开的伙伴',enabled:field.size>0,click:()=>field.gather()},
     { label:'出去走走',enabled:!reducedMotion,click:()=>guide('out') },
+    ...Object.entries({window:'去窗沿探头',icon:'去看桌面图标',bar:'去任务栏歇脚'})
+      .filter(([key])=>destinations[key])
+      .map(([key,label])=>({label,click:()=>guide('visit',destinations[key])})),
     { label:'回到落脚点',click:()=>guide('home') },
     ...(displays.length>1 ? displays.map((d,i)=>({
       label:'去显示器 '+(i+1)+' 散步', enabled:!reducedMotion,click:()=>guide('screen',d.id)
@@ -490,6 +524,21 @@ function openCompanionMenu(id, x, y, context) {
   ];
   actions.unshift({label:'结伴散步',submenu:walks}, teamMenu, rosterMenu, exitMenu, {type:'separator'}, habitatMenu);
   actions.unshift({ label: clientSession?.kind === 'antigravity' ? '摸鱼搭子 · 伙伴设置' : '摸鱼搭子 · 用量与翻译', click: openSettings });
+  if(away){
+    const convert=({submenu,click,label,type,enabled=true,checked=false})=>type==='separator'?{type}:
+      {label,enabled,...(type?{type,checked}:{}),...(submenu?{submenu:submenu.map(convert)}:{click})};
+    const native=Menu.buildFromTemplate([
+      {label:'让这只走回去',click:()=>field.returnOne(away)},
+      {label:'留在这里',type:'checkbox',checked:!!away.pinned,click:item=>{
+        away.pinned=item.checked;
+        if(!item.checked)away.returnAt=Date.now()+60000;
+      }},
+      {type:'separator'},...actions.map(convert),
+    ]);
+    outsideMenu=native;
+    native.popup({window:overlay,callback:()=>{if(outsideMenu===native)outsideMenu=null;}});
+    return;
+  }
   const handlers = [];
   const describe = (items) => items.map(({ click, submenu, ...entry }) => ({
     ...entry,
@@ -499,12 +548,10 @@ function openCompanionMenu(id, x, y, context) {
   activeMenu = handlers;
   if (!stopMenuMouse) stopMenuMouse = watchMenuMouseDown(overlay, () => {
     if (!activeMenu) return;
-    const pointer = screen.getCursorScreenPoint();
-    const bounds = overlay.getBounds();
-    if (pointer.x >= bounds.x && pointer.x < bounds.x + bounds.width
-      && pointer.y >= bounds.y && pointer.y < bounds.y + bounds.height) return;
     const menu = activeMenu;
-    setImmediate(() => { if (activeMenu === menu) closeCompanionMenu(); });
+    const local=localPointer();
+    if(local)send('menu-check',local);
+    else setImmediate(() => { if (activeMenu === menu) closeCompanionMenu(); });
   });
   stopWalking();
   syncMouseInput();
@@ -521,7 +568,7 @@ function closeCompanionMenu() {
 }
 
 function arrange(command) {
-  send('arrange', command);
+  field.gather(()=>send('arrange', command));
 }
 
 function stopWalking() {
@@ -550,7 +597,7 @@ function paintWalk(state) {
 }
 
 function holdPosition() {
-  return !!(activeMenu || capturing || editingLayout || settingsWindow || stageBusy);
+  return !!(activeMenu || outsideMenu || field?.busy || capturing || editingLayout || settingsWindow || stageBusy);
 }
 
 function walkFrame() {
@@ -567,6 +614,7 @@ function placeOverlay() {
   if (quitting || !overlay || overlay.isDestroyed() || !pals || !overlayHandle) return;
   const now = Date.now();
   const { count, status, visible } = monitor.read(now);
+  visibleClients=visible;
   if (!count) {
     stopWalking();
     if (overlay.isVisible()) overlay.hide();
@@ -586,11 +634,15 @@ function placeOverlay() {
   }
   if (!displays.length) displays=displaysFor(screen);
   if (!displays.length) return;
-  walker.sync({host:selected,displays,available:visible,hold,roam:pals.prefs.roam,reduce:reducedMotion},now);
+  walker.sync({host:selected,displays,available:visible,hold,roam:pals.prefs.roam,reduce:reducedMotion,
+    scenic:pals.prefs.interact?field.scenic:null,warm:field.warm},now);
   const state = walkTimer && walker.state().walking ? walker.state() : walker.step(now);
   pals.report(status,state.walking,state.direction,state.phase);
   if (!state.at) return;
   paintWalk(state);
+  const environment=state.phase==='rest' && pals.prefs.interact && state.at.landmark;
+  if(environment && environment!==lastLandmark)send('encounter',{type:environment,x:state.at.focus});
+  lastLandmark=environment;
   if (state.walking && !walkTimer) {
     // If display callbacks stall during a monitor change, keep walking.
     lastStep=performance.now();
@@ -693,21 +745,31 @@ function installIpc() {
       if (!current || Math.abs(current.x - point.x) > 3 || Math.abs(current.y - point.y) > 3) return;
     }
     pointerHit = hit === true;
+    if(pointerHit && !capturing && !editingLayout && !activeMenu)field?.warm();
     syncMouseInput();
   });
   ipcMain.on('stage-busy', (event,busy) => { if (isSender(event)) stageBusy = busy === true; });
+  ipcMain.on('outside-lift',(event,id,grip,near)=>{
+    if(!isSender(event)||!actorIds.includes(id)||!onStage(id))return;
+    if(!capturing || editingLayout || !lastBox){send('outside-state',{id,action:'dock'});return;}
+    field.lift(id,grip);
+    if(Array.isArray(near))field.neighbors(id,near.slice(0,7));
+  });
+  ipcMain.on('outside-paint',(event,id,frame)=>{if(isSender(event))field.update(id,frame);});
   ipcMain.on('walk-frame', event=>{
     if (walkTimer && isSender(event) && performance.now()-lastStep>5) walkFrame();
   });
   ipcMain.on('walk-to-cursor',event=>{
     if (isSender(event) && capturing && !editingLayout && !reducedMotion) {
-      walker.request('to',screen.dipToScreenPoint(screen.getCursorScreenPoint()));
+      const p=screen.dipToScreenPoint(screen.getCursorScreenPoint());
+      field.gather(()=>walker.request('to',p));
     }
   });
   ipcMain.on('overlay-drag', (event, drag) => {
     if (!isSender(event)) return;
     capturing = overlay.isVisible() && drag === true;
     if (capturing) stopWalking();
+    else field.released();
     pollPointer();
   });
 }
@@ -722,6 +784,7 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
   app.on('before-quit', event => {
     if (quitting) return;
     quitting = true;
+    field?.close();
     stopMenuMouse?.();
     stopMenuMouse = null;
     stopClientWatch?.();
@@ -766,7 +829,7 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
     });
     nativeTheme.on('updated', () => { lastHostTheme = null; syncTheme(true); });
     for (const name of ['display-added','display-removed','display-metrics-changed']) {
-      screen.on(name,()=>{ displays=[]; lastBox=null; placeOverlay(); });
+      screen.on(name,()=>{ field?.clear(); displays=[]; lastBox=null; placeOverlay(); });
     }
     await createOverlay();
     pals.power();

@@ -166,3 +166,7 @@ session-only dismissal, clean launcher shutdown and a local restart shortcut.
 MoyuPals 1.6.0, 2026-12-28. Added six two-pet and six three-pet performances,
 coordinated movement and original pixel props, a partner invitation shortcut,
 separate shuffled playlists, adjustable show speed and calmer idle timings.
+
+MoyuPals 1.7.0, 2026-12-28. Added independent multi-monitor pet placement,
+small per-pixel Windows surfaces, local interactions with the cursor, window
+edges, taskbar and icon geometry, and six original full-cast performances.

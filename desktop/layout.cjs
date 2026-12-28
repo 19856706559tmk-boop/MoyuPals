@@ -7,6 +7,7 @@ const dist = (a,b) => Math.hypot(a.x-b.x,a.y-b.y);
 function displaysFor(screen) {
   return screen.getAllDisplays().map(d => ({
     ...screen.dipToScreenRect(null,d.workArea), id:d.id, scale:d.scaleFactor,
+    bottomBar:d.workArea.y+d.workArea.height<d.bounds.y+d.bounds.height,
   }));
 }
 

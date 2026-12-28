@@ -87,9 +87,11 @@
   .stage :is(.ag-v2-mascot-actor, .ag-v2-mini-crab-canvas) { transition: none; }
 }
 
-/* Keep the layered Windows surface under the pointer during a captured drag. */
-:root[data-pointer-drag] {
-  background: rgb(0 0 0 / 1.2%);
+/* The native sprite receives input only on painted pixels. Keep the canvas
+   mounted so its normal animation and job layers continue to update. */
+.stage [data-outside], .stage [data-outside]::before {
+  opacity: 0;
+  pointer-events: none !important;
 }
 
 /* Original Obsidian Prism ground shadow, with the upstream sprite dimensions. */
@@ -145,10 +147,6 @@
 }
 
 /* This panel belongs to the transparent companion surface. */
-:root[data-context-menu] {
-  background: rgb(0 0 0 / 1.2%);
-}
-
 #companion-menu {
   position: fixed;
   z-index: 60;

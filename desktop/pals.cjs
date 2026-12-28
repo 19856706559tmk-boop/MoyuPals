@@ -19,7 +19,7 @@ function selectedText(handle) {
 function features({ data, send, app, host, ipcMain, fromSettings, onStage = () => true }) {
   const file = path.join(data, 'options.json');
   const config = readSmall(file);
-  const prefs = { roam: config?.roam !== false, eco: config?.eco !== false,
+  const prefs = { roam: config?.roam !== false, eco: config?.eco !== false, interact:config?.interact!==false,
     plan: config?.plan === 'free' ? 'free' : 'auto' };
   const sample = { openai: makeMonitor(false), claude: makeMonitor(true) };
   const activityFile = path.resolve(__dirname, '../claude/activity.json');
@@ -98,7 +98,8 @@ function features({ data, send, app, host, ipcMain, fromSettings, onStage = () =
 
   function signal(action) {
     if (['wave','coffee','cheer','shuffleShow'].includes(action) ||
-        Object.hasOwn(troupe.titles,action) || Object.hasOwn(troupe.duetTitles,action)) send('pal-cue',action);
+        Object.hasOwn(troupe.titles,action) || Object.hasOwn(troupe.duetTitles,action) ||
+        Object.hasOwn(troupe.groupTitles,action)) send('pal-cue',action);
   }
   ipcMain.handle('pal-status', event => {
     if (!fromSettings(event)) throw Error('Unknown window');
@@ -108,6 +109,7 @@ function features({ data, send, app, host, ipcMain, fromSettings, onStage = () =
     if (!fromSettings(event)) throw Error('Unknown window');
     const next = { ...prefs };
     if (typeof patch?.roam === 'boolean') next.roam = patch.roam;
+    if (typeof patch?.interact === 'boolean') next.interact=patch.interact;
     if (typeof patch?.eco === 'boolean') next.eco = patch.eco;
     if (host()?.kind === 'claude' && ['free', 'auto'].includes(patch?.plan)) next.plan = patch.plan;
     fs.writeFileSync(file + '.tmp', JSON.stringify(next));

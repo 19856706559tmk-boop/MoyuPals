@@ -5,7 +5,7 @@ const timings = [
   { key: 'restMinutes', label: '默认布局休息时长', min: 0.5, max: 20, step: 0.5, unit: '分钟' },
   { key: 'actionIntervalSec', label: '动作与特效切换间隔', min: 0.5, max: 10, step: 0.1, unit: '秒' },
   { key: 'walkIntervalSec', label: '散步换位间隔', min: 1, max: 20, step: 0.5, unit: '秒' },
-  { key: 'showSpeed', label: '双宠和三宠演出速度', min: 65, max: 120, step: 5, unit: '%' },
+  { key: 'showSpeed', label: '伙伴小剧场演出速度', min: 65, max: 120, step: 5, unit: '%' },
 ];
 const weights = {
   gesture: '日常表情与专属动作', effect: '角色头顶特效展示', jump: '跳跃与三宠叠罗汉',

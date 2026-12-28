@@ -132,7 +132,7 @@ function showUsage(data) {
   byId('show-usage').textContent = atAntigravity ? '队伍状态' : '用量与翻译';
   byId('account').hidden = data.client !== 'Claude';
   byId('plan').value = data.prefs.plan;
-  for (const key of ['roam', 'eco']) byId(key).checked = data.prefs[key];
+  for (const key of ['roam', 'eco','interact']) byId(key).checked = data.prefs[key];
   for (const key of ['five', 'week']) {
     const q = data[key];
     byId(key).textContent = q ? q.left + '%' : '暂无';
@@ -158,7 +158,7 @@ async function refreshUsage() {
   if (document.hidden || byId('overview').hidden) return;
   try { showUsage(await companion.status()); } catch { showError('暂时无法读取用量'); }
 }
-for (const key of ['eco', 'roam', 'plan']) {
+for (const key of ['eco', 'roam', 'interact', 'plan']) {
   byId(key).onchange = async () => {
     try { showUsage(await companion.options({ [key]: key === 'plan' ? byId(key).value : byId(key).checked })); }
     catch { showError('保存失败，请重试'); }

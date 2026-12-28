@@ -186,6 +186,204 @@
   };
   const titles = Object.fromEntries(Object.entries(scenes).map(([key, s]) => [key, s.title]));
   const duetTitles = Object.fromEntries(Object.entries(duets).map(([key,s])=>[key,s.title]));
+  const groupTitles={
+    yarn:'追着毛线球跑',glow:'围捕萤火虫',snooze:'哈欠会传染',
+    rail:'搭一列小火车',tide:'一起踩浪花',feast:'分一块长蛋糕',
+  };
+  const small=id=>['cowboy','shades','wizard'].includes(id);
+  // Resolve roles once. The poses, props and contact points share a timeline.
+  function ensemble(key,actors,participants,random){
+    const order=(participants||Object.keys(actors)).slice();
+    const n=order.length;
+    if(n<2||n>7||new Set(order).size!==n||!order.every(id=>actors[id]))return null;
+    order.sort((a,b)=>actors[a].x-actors[b].x);
+    const reverse=random()<.5, lead=Math.floor(random()*n);
+    const interval=key==='snooze'?390:key==='yarn'?455:330;
+    const span=interval*(n-1), duration=key==='yarn'?4600+span*2:key==='snooze'?5900+span:7600;
+    const rank=order.map((id,i)=>reverse?n-1-i:i);
+    const seed=order.map(()=>random()),beats=[];
+    const beat=(at,part)=>beats.push([at,...order.map((id,i)=>typeof part==='string'?part:part(i,rank[i]))]);
+    beat(0,'walk');
+    if(key==='yarn'){
+      beat(850,'tilt');
+      for(let j=0;j<n;j++)beat(1140+interval*j,(i,r)=>r===j?'squash':r===j-1?'wow':'gaze');
+      for(let j=0;j<n;j++)beat(2150+span+interval*j,(i,r)=>n-1-r===j?'wave':r===n-j?'happy':'gaze');
+      beat(duration-1720,i=>i===lead?'pet':'happy');
+    }else if(key==='snooze'){
+      for(let j=0;j<n;j++)beat(940+interval*j,(i,r)=>r<j?'sleep':r===j?'yawn':'tilt');
+      beat(1760+span,'sleep');
+      beat(3700+span,i=>i===lead?'wow':'sleep');
+      beat(4170+span,i=>i===lead?'happy':seed[i]<.5?'stretch':'wow');
+      beat(4700+span,'lookNod');
+    }else if(key==='glow'){
+      beat(910,'gaze');
+      for(let j=0;j<n;j++)beat(1310+j*interval,(i,r)=>r===j?'wave':r===j-1?'wow':'tilt');
+      beat(3770,i=>i===lead?'carry':'gaze');
+      beat(4680,i=>i===lead?'wow':'happy');
+      beat(5620,'wave');
+    }else if(key==='rail'){
+      beat(990,(i,r)=>r===0?'salute':'tilt');
+      for(let j=0;j<4;j++)beat(1660+j*1110,(i,r)=>r===0?'wave':(r+j)%3===0?'jiggle':'walk');
+      beat(6030,'salute');
+    }else if(key==='feast'){
+      beat(920,'carry');beat(1860,i=>i===lead?'wow':'gaze');
+      beat(2990,'squash');beat(3470,'wave');
+      beat(4270,'eat');beat(5640,i=>i===lead?'pet':'happy');
+    }else {
+      beat(980,'balance');beat(1830,'wow');
+      for(let j=0;j<4;j++)beat(2300+j*930,(i,r)=>(j+r)%2?'balance':'wave');
+      beat(6140,'happy');
+    }
+    beat(duration-890,'walk');
+    return {group:true,key,title:groupTitles[key],order,rank,lead,seed,span,interval,duration,beats,index:-1,reverse};
+  }
+  function groupMotion(p,t,xs,width){
+    const {key,order,reverse,span,interval,rank,seed,duration}=p;
+    const n=xs.length, sign=reverse?1:-1;
+    const radius=order.map(id=>small(id)?16:26);
+    const used=radius.reduce((a,b)=>a+2*b,0);
+    const gap=min(key==='snooze'?3:key==='rail'?5:24,(width-used-80)/(n-1));
+    const space=used+gap*(n-1);
+    const together=ease(t/930)*ease((duration-t)/910);
+    const phase=ease((t-920)/620)*ease((duration-t-880)/730);
+    const railOffset=sign*(2*ease((t-1420)/4680)-1)*min(76,max(0,(width-space)/2-22));
+    let start=(width-space)/2+(key==='rail'?railOffset:0);
+    return xs.map((x,i)=>{
+      const r=rank[i], s=seed[i], tiny=small(order[i]);
+      const slot=start+radius[i];
+      start+=2*radius[i]+gap;
+      let y=0,tilt=0,dx=0;
+      if(key==='yarn'){
+        const a=hop(t,1130+r*interval,550,1), b=hop(t,2100+span+(n-1-r)*interval,640,1);
+        y=-a*(25+s*14)-b*(31+s*9);tilt=sign*(a-b)*12;dx=sign*(b-a)*8;
+      }else if(key==='glow'){
+        const leap=hop(t,1200+r*interval,620,1);
+        y=-leap*(19+19*s)-hop(t,4510+120*s,620,22);
+        dx=7*sin(t/540+r*.54)*phase;
+        tilt=(leap*11+sin(t/410+r)*4)*sign*phase;
+      }else if(key==='snooze'){
+        const sleeping=ease((t-920-r*interval)/700)*ease((4070+span-t)/320);
+        tilt=(i%2?1:-1)*sleeping*(7+s*4);
+        y=-sleeping*(1+sin(t/460+5*s))*1.5-hop(t,(i===p.lead?3580:4010)+span+100*s,570,20);
+      }else if(key==='rail'){
+        y=-phase*(12+Math.abs(sin(t/187-r*.49))*5);
+        tilt=sign*phase*(4+sin(t/230-r*.74)*4);
+      }else if(key==='tide'){
+        const wave=t/395-r*.84;
+        y=-phase*(28+17*sin(wave))-hop(t,3030+r*185,630,30);
+        tilt=phase*13*cos(wave)*sign;dx=phase*9*sin(wave*.75);
+      }else{
+        y=-hop(t,1190+145*r,510,10)-hop(t,3310+35*r,660,tiny?15:23);
+        tilt=sin(t/370+r)*4*phase;
+      }
+      return {x:x+(slot-x)*together+dx,y,tilt};
+    });
+  }
+  function groupPaint(ctx,p,t,xs,floor){
+    const {key,order,seed,rank,span,lead,reverse,duration}=p;
+    if(t<930 || t>duration-910)return;
+    const n=xs.length,sign=reverse?1:-1,front=reverse?n-1:0;
+    const feet=i=>floor+p.offsets[i].y+(small(order[i])?5:0);
+    const head=i=>feet(i)-(small(order[i])?28:46);
+    const ink='#3d3865',gold='#ffbd4a',pink='#fb6388',foam='#ccf6ff';
+    function rect(x,y,w,h,color){ctx.fillStyle=color;ctx.fillRect(round(x),round(y),round(w),round(h));}
+    function path(phase){
+      const progress=unit(phase)*(n-1),i=min(n-2,Math.floor(progress)),a=reverse?n-i-1:i;
+      return xs[a]+(xs[a-sign]-xs[a])*(progress-i);
+    }
+    if(key==='yarn'){
+      const back=t>span+1780;
+      const travel=back?1-(t-2420-span)/span:(t-1400)/span;
+      const x=path(travel),y=floor-10-3*Math.abs(sin(t/143));
+      for(let j=0;j<34;j++){
+        const xx=path(travel+(back?1:-1)*j*.014);
+        pixel(ctx,xx,floor-5-4*sin(j*.7+t/140),j%2?pink:'#ff9f90');
+      }
+      if(t<duration-1610){
+        stamp(ctx,'yarn',x,y,pink);
+        for(let j=0;j<3;j++)pixel(ctx,x+6*sin(t/114+j*.43),y-6*cos(t/114+j*.43),'#fff1d2');
+      }else burst(ctx,x,y-35,(t-duration+1610)/670,pink,25);
+    }else if(key==='glow'){
+      const catchX=path((t-1510)/span);
+      const progress=ease((t-3490)/820);
+      const x=catchX+(xs[lead]-catchX)*progress,y=floor-79-16*cos(t/195);
+      if(t<4490){
+        stamp(ctx,'bug',x,y,'#a5de44');
+        for(let j=0;j<6;j++)pixel(ctx,x+12*sin(t/300+j),y+10*cos(t/300+j),gold);
+      }
+      for(let i=0;i<n;i++){
+        const f=unit((t-4480)/1700),k=seed[i]*6+t/240;
+        if(f<=0)continue;
+        const px=x+(xs[i]-x)*ease(f*1.8)+sin(k)*15;
+        const py=floor-67-47*f+13*cos(k);
+        if(sin(k)>.06)stamp(ctx,'star',px,py,gold);
+        else pixel(ctx,px,py,'#79cb52',5);
+        burst(ctx,x,floor-72,(t-4490)/740,inks[i%5],25,5);
+      }
+    }else if(key==='snooze'){
+      for(let i=0;i<n;i++){
+        if(t<1330+rank[i]*p.interval||t>span+3990)continue;
+        const f=(t/1360+seed[i])%1;
+        rect(xs[i]-16,floor-7,32,6,'#8b83d7');
+        rect(xs[i]-12,floor-9,24,3,'#c5cafa');
+        stamp(ctx,'z',xs[i]+sin(f*5)*7,head(i)-24*f,ink);
+      }
+      if(t>3450+span)burst(ctx,xs[lead],head(lead)-14,(t-3600-span)/660,gold,23);
+    }else if(key==='rail'){
+      for(let i=0;i<n;i++){
+        const x=xs[i],y=floor-13,h=small(order[i])?13:21;
+        const color=inks[rank[i]%5];
+        if(i)line(ctx,xs[i-1],y+1,x,y+1,ink,3);
+        rect(x-h,y-6,h*2,12,ink);rect(x-h+2,y-4,h*2-4,8,color);
+        rect(x-h+4,y-4,h*2-8,2,'#fff3b4');
+        for(const k of [-1,1]){
+          const wheel=x+k*(h-6);
+          rect(wheel-4,y+4,9,9,ink);rect(wheel-2,y+6,5,5,foam);
+          pixel(ctx,wheel+sin(t/110)*2,y+8+cos(t/110)*2,ink);
+        }
+      }
+      const chimney=xs[front]+sign*(small(order[front])?21:29);
+      rect(chimney-7,floor-26,15,17,ink);
+      rect(chimney-5,floor-24,11,11,pink);
+      rect(chimney-3,floor-21,6,5,gold);
+      rect(chimney-4,floor-37,9,12,ink);rect(chimney-6,floor-40,13,6,pink);
+      for(let j=0;j<4;j++){
+        const f=(t/1550+j*.25)%1;
+        stamp(ctx,'cloud',chimney-sign*f*42,floor-55-f*54,'#afdce3');
+      }
+    }else if(key==='tide'){
+      for(let i=0;i<n;i++){
+        const x=xs[i],y=min(floor-7,feet(i)-1),dy=sin(t/370+rank[i])*4;
+        const half=small(order[i])?14:24;
+        line(ctx,x-half,y+dy,x+half,y-dy,ink,5);
+        line(ctx,x-half,y-2+dy,x+half,y-2-dy,inks[i%5],4);
+        for(let j=0;j<9;j++){
+          const f=(t/810+j*.125+seed[i])%1;
+          pixel(ctx,x-half+f*half*2,y+5-9*sin(PI*f),j%2?foam:'#78c8ef',3);
+        }
+      }
+      for(let x=xs[0]-22;x<xs[n-1]+24;x+=3){
+        const y=floor-5-4*sin(x*.071+t/224);
+        rect(x,y,3,floor-y+2,'#5e9cef');rect(x,y-2,3,3,foam);
+      }
+    }else if(key==='feast'){
+      const lift=ease((t-1110)/860), split=ease((t-3770)/830);
+      for(let i=0;i<n;i++){
+        const x=xs[i], y=floor-63-15*lift+(small(order[i])?54:44)*split;
+        const h=1-ease((t-4690-rank[i]*84)/644);
+        if(h<=0){stamp(ctx,'heart',x,head(i)-5-17*sin((t-4700)/740),pink);continue;}
+        const start=i?(xs[i-1]+x)/2:x-18,end=i<n-1?(xs[i+1]+x)/2:x+18;
+        const left=start+(x-12-start)*split, w=end-start+(24-(end-start))*split;
+        rect(left,y,w,15*h,ink);rect(left+1,y+1,w-2,11*h,'#ffad76');
+        rect(left+1,y+5,w-2,3*h,'#fff6e1');rect(left,y-3,w,5*h,'#ff92b4');
+        if(i===lead && t<3750){
+          rect(x-2,y-19,5,16,'#7f85ff');
+          if(t<3330)stamp(ctx,'star',x+sin(t/118)*2,y-24,gold);
+          else burst(ctx,x,y-21,(t-3330)/490,gold,22);
+        }else if(h>.45)stamp(ctx,'berry',x,y-9,'#f75c69');
+      }
+    }
+  }
   // Shuffle each family separately. Manual play also counts as seeing a show.
   function rotation(keys, random=Math.random) {
     let left=keys.slice(), last;
@@ -201,6 +399,10 @@
   }
   const inks = ['#fb6388', '#ffaa39', '#9574f3', '#24bda9', '#549dff'];
   const art = {
+    yarn:['...dddd...','.ddccwwdd.','dccbdwcccd','ddccwccdbd','dcdccdcbcd','dccddcbccd','dbdccdcccd','dcccccdccd','.ddccbcdd.','...dddd...'],
+    bug:['..d.d..','wwdddww','wccdccw','.dwwwd.','..dcd..','...d...'],
+    z:['ddddd','...d.','..d..','.d...','ddddd'],
+    berry:['...gg..','..g....','.ddddd.','dwwcccd','dwccccd','.dcccd.','..ddd..'],
     ball: ['..ddd..','.dwwcd.','dwwcccd','dwcccbd','dcccbbd','.dbbbd.','..ddd..'],
     plane: ['..........dd','.......dddwD','....dddwwwD.','.dddwwwwbD..','dwwwwbbbD...','.dddcbwD....','....dbD.....','....dD......'],
     fish: ['....bbb....','d..bcccb...','cdccccccbd.','bccwwwccDcd','cdcccccccd.','d..bccb.d..','....bb.....'],
@@ -233,7 +435,7 @@
     ctx.fillRect(round(x / 2) * 2, round(y / 2) * 2, size, size);
   };
   function stamp(ctx, name, x, y, color, flip = false) {
-    const palette = { c: color, w: '#fff9df', d: '#524870', b: '#78c8ef', D: '#353052' };
+    const palette = { c: color, w: '#fff9df', d:name==='z'?'#a79ac9':'#524870', b: '#78c8ef', D: '#353052',g:'#6cb780' };
     const lines = art[name];
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i];
@@ -269,6 +471,7 @@
   // Movement stays relative to the actors' ground positions. No layout edits
   // are needed and interruption always leaves the original coordinates intact.
   function motion(plan,ms,xs,width) {
+    if(plan.group)return groupMotion(plan,ms,xs,width);
     const key=plan.key, n=xs.length, mid=(xs[0]+xs[n-1])/2;
     const gap=min(plan.gap||0,(width-96)/2);
     const center=min(width-48-gap,max(48+gap,mid));
@@ -317,6 +520,7 @@
 
   // Object positions use the actors' live centres so resize and DPI changes preserve contact.
   function paint(ctx, scene, ms, xs, floorY, plan={}) {
+    if(plan.group)return groupPaint(ctx,plan,ms,xs,floorY);
     const [a, b, c] = xs;
     const center=(a+b)/2;
     const lift = height => floorY - height;
@@ -558,6 +762,7 @@
     }
   }
   function plan(key, actors, participants, random=Math.random) {
+    if(Object.hasOwn(groupTitles,key))return ensemble(key,actors,participants,random);
     const duo=Object.hasOwn(duets,key);
     if (!duo && !Object.hasOwn(scenes,key)) return null;
     const cast=duo ? (participants || Object.keys(actors)).slice(0,2) : members;
@@ -576,5 +781,5 @@
     return show;
   }
 
-  return { roster, members, opening, plan, motion, paint, titles, duetTitles, rotation };
+  return { roster, members, opening, plan, motion, paint, titles, duetTitles, groupTitles, rotation };
 });

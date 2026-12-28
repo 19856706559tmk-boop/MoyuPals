@@ -1617,7 +1617,10 @@
     const hasJobs = () => Object.keys(working).length > 0;
     const trios = Object.keys(troupe?.titles || {});
     const duos = Object.keys(troupe?.duetTitles || {});
-    const showNames = [...trios,...duos];
+    const groups = Object.keys(troupe?.groupTitles || {});
+    const showNames = [...trios,...duos,...groups];
+    const groupQueue = troupe?.rotation(groups);
+    let sinceGroup=1;
     const trioQueue = troupe?.rotation(trios);
     const duoQueue = troupe?.rotation(duos);
     const teamQueue = troupe?.rotation(['wave','coffee','cheer']);
@@ -1848,7 +1851,8 @@
     const mountStepH = (holderId) => keepTowerSilhouettes && supportStep[holderId]
       ? supportStep[holderId] : hasOwn(actors, holderId) ? 26 : 16;
     const hasManualPosition = (ent) => !freeRoam && isFin(options.positions?.[ent.id]);
-    const allActiveEnts = () => (miniPileEnabled ? [...activeMainActors(), ...miniCrabs] : activeMainActors());
+    const cast = () => (miniPileEnabled ? [...activeMainActors(), ...miniCrabs] : activeMainActors());
+    const allActiveEnts = () => cast().filter(a=>!a.outside);
     const maxTowerDepthAllowed = () => activeMainActors().length + (miniPileEnabled ? miniCrabs.length : 0);
 
     const syncStageDpr = () => {
@@ -1891,6 +1895,11 @@
     const applyMiniTransform = (mc, tx, ty, tz, rot = 0) => {
       const dom = mc.canvas || mc.el;
       if (!dom || !dom.style) return;
+      if(mc.showMotion){
+        tx=mc.showMotion.x-32;
+        ty=mc.showMotion.y-7;
+        rot=mc.showMotion.tilt;
+      }
       const nextRot = snapRot(rot);
       if (mc.lastDomX !== tx || mc.lastDomY !== ty || mc.lastDomRot !== nextRot) {
         mc.lastDomX = tx;
@@ -2480,6 +2489,13 @@
 
     const resolvePoseFor = (actor, now) => {
       if (actor.dragging) return 'dangle';
+      if (actor.outside) {
+        if(actor.outside.action==='dangle')return 'dangle';
+        const job=visibleAction(actor,now);
+        if(job)return activity.pose(job,tickIdx-(actor.actionTick||0));
+        if(actor.overrideUntil>now && actor.overridePose)return actor.overridePose;
+        return actor.outside.action;
+      }
       if (stackPlan?.step === 3 && stackPlan.order[1] === actor) {
         return tickIdx % 24 < 13 ? 'wave' : 'happy';
       }
@@ -2978,14 +2994,15 @@
       }
       if (scene) {
         const elapsed=(fxNow-scene.start)*scene.speed;
-        let xs=scene.order.map(id=>getEntWorldCx(actors[id]));
-        if (scene.gap || scene.duo) {
+        let xs=scene.order.map(id=>getEntWorldCx(getEnt(id)));
+        if (scene.gap || scene.duo || scene.group) {
           const offsets=troupe.motion(scene,elapsed,xs,wCss);
           scene.offsets=offsets;
           xs=offsets.map((o,i)=>{
-            const actor=actors[scene.order[i]];
+            const actor=getEnt(scene.order[i]);
             actor.showMotion=o;
-            applyActorTransform(actor,fxNow);
+            if(isMiniEnt(actor))applyMiniTransform(actor,actor.px,0,miniZ(actor));
+            else applyActorTransform(actor,fxNow);
             return o.x;
           });
         }
@@ -3066,7 +3083,7 @@
     };
     let lastChromaStepTick = -1;
     function visibleAction(actor,now) {
-      if (actor.dragging || actor.stackedOn || stackPlan || options.editingLayout) return '';
+      if (actor.dragging || actor.outside?.action==='dangle' || actor.stackedOn || stackPlan && !actor.outside || options.editingLayout) return '';
       return working[actor.id] || (!travelling && actor.extraUntil > now ? actor.extraAction : '');
     }
 
@@ -3154,7 +3171,7 @@
         const st = seqStep(a);
 
         // 待机巡逻位移（每拍定步推进，底下散步时稳稳驮着头顶整串伙伴同步移动）
-        if (!scene && !travelling && pose === 'walk' && !routes.has(a.id) && !a.dragging && !a.stackedOn && !a.leap && now < a.overrideUntil && !reducedMotion && a.walkStepTick !== tickIdx) {
+        if (!a.outside && !scene && !travelling && pose === 'walk' && !routes.has(a.id) && !a.dragging && !a.stackedOn && !a.leap && now < a.overrideUntil && !reducedMotion && a.walkStepTick !== tickIdx) {
           a.walkStepTick = tickIdx;
           const stepPx = now < a.passBoostUntil ? 1.4 * 1.55 : 1.4;
           if (hasManualPosition(a)) {
@@ -3288,8 +3305,8 @@
           reduced: reducedMotion,
           crystal: crystalActive,
           crystalBob: !reducedMotion && floor(tickIdx / 6) % 2 === 1,
-          eyeScan: travelling ? heading : inspectState ? 0 : a.eyeScan || fx.glance,
-          noShadow: a.dragging || a.y < -2 || a.showMotion?.y < -2 || !!a.stackedOn,
+          eyeScan: a.outside?.dir || (travelling ? heading : inspectState ? 0 : a.eyeScan || fx.glance),
+          noShadow: a.dragging || a.outside?.action==='dangle' || a.y < -2 || a.showMotion?.y < -2 || !!a.stackedOn,
           dir: travelling ? (heading<0?'left':'right') : a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
         });
         if (stableTower && (pose === 'feedCoffee' || pose === 'feedDonut')) {
@@ -3308,7 +3325,7 @@
           spawnChromaBurst(getEntWorldCx(a), computeWorldFootY(a) - 6, 1, true);
         }
 
-        const flip = travelling ? a.kind==='cat' && heading>0 : inspectState ? inspectState.mirror : !stableTower &&
+        const flip = a.outside?.dir ? a.kind==='cat' && a.outside.dir>0 : travelling ? a.kind==='cat' && heading>0 : inspectState ? inspectState.mirror : !stableTower &&
           (a.lastAction === 'moonwalk' ? a.patrolDir > 0 : !!a.mirror);
         const rulerOn = !!(inspectState?.ruler);
         let bLv = 0;
@@ -3550,7 +3567,13 @@
           else if (previewing || snacking) targetSprite = anim.trick;
           else if (actPos) targetSprite = actPos.sprite;
           else if (relaxed) targetSprite = wave ? anim.trick : customSprite || sprite;
-          const targetMirror = actPos ? !!actPos.mirror : !!(moving && mc.dir < 0);
+          if(mc.outside || mc.showPose || travelling) {
+            const pose=mc.outside?.action || mc.showPose || 'walk';
+            if(pose==='walk' || pose==='dangle')targetSprite=tickIdx%4<2?anim.walkB:MINI_SPRITES[mc.id];
+            else if(pose==='sleep'||pose==='flat'||pose==='squash')targetSprite=miniBlinkFrame(MINI_SPRITES[mc.id]);
+            else if(!['idle','gaze','tilt','lookNod'].includes(pose))targetSprite=anim.trick;
+          }
+          const targetMirror = mc.outside?mc.outside.dir<0:actPos ? !!actPos.mirror : !!(moving && mc.dir < 0);
           const targetTy = stableTower ? 0 : previewing ? reducedMotion ? 0 : -2 : actPos ? actPos.hopPx : hopPx;
           const mcDirect = syncDirectMotionDomAttr(mc, mc.canvas);
           let targetX;
@@ -3639,6 +3662,14 @@
         }
       }
       stepAndPaintChromaFx();
+      if(options.paintPet)for(const ent of cast()){
+        if(!ent.outside)continue;
+        const key=isMiniEnt(ent)?ent.lastFrameKey:ent.lastRender.frameIdx+'|'+ent.lastRender.flip+'|'+ent.lastAction+'|'+(ent.lastAction?ent.actionFrame:'');
+        if(ent.outside.key!==key){
+          ent.outside.key=key;
+          options.paintPet(ent,getEntWorldCx(ent),isWorking(ent));
+        }
+      }
     };
 
     const startClip = (actor, pose, durationMs, opts = {}) => {
@@ -3844,11 +3875,13 @@
       const guest=scene.guest;
       if(guest && guest.overrideUntil===scene.watchUntil) guest.overrideUntil=0;
       for (const id of scene.order) {
-        const actor = actors[id];
+        const actor = getEnt(id);
+        if(!actor)continue;
+        actor.showPose=null;
         if (actor && actor.showClip === actor.overrideUntil) actor.overrideUntil = 0;
         if (actor?.showMotion) {
           actor.showMotion=null;
-          applyActorTransform(actor);
+          syncTower(actor);
         }
       }
       scene = null;
@@ -3859,7 +3892,7 @@
     function advanceShow(now) {
       const elapsed = (now - scene.start)*scene.speed;
       if (elapsed >= scene.duration || reducedMotion || options.editingLayout || yieldMode !== 'none' ||
-          scene.order.some(id => !actors[id] || actors[id].dragging || actors[id].stackedOn)) {
+          scene.order.some(id => !getEnt(id) || getEnt(id).outside || getEnt(id).dragging || getEnt(id).stackedOn)) {
         endShow();
         return;
       }
@@ -3870,9 +3903,13 @@
       const beat = scene.beats[next];
       const duration = ((scene.beats[next + 1]?.[0] ?? scene.duration) - elapsed)/scene.speed + TICK;
       for (const [i, id] of scene.order.entries()) {
-        const actor = actors[id];
-        const peer = actors[scene.order[i === scene.order.length-1 ? i-1 : i+1]];
-        const face = faceToward(actor, peer);
+        const actor = getEnt(id);
+        const peer = getEnt(scene.order[i === scene.order.length-1 ? i-1 : i+1]);
+        if(isMiniEnt(actor)){
+          actor.showPose=beat[i+1];
+          continue;
+        }
+        const face = scene.group ? (scene.key==='rail' ? scene.reverse : getEntWorldCx(actor)<getEntWorldCx(peer))?'right':'left' : faceToward(actor, peer);
         startClip(actor, beat[i + 1], duration, { face, mirror: face === 'left', param: 1 });
         actor.showClip = actor.overrideUntil;
       }
@@ -3880,16 +3917,20 @@
 
     function beginShow(key, now, pair) {
       if (!troupe || disposed || reducedMotion || options.editingLayout || yieldMode !== 'none') return false;
-      const plan = troupe.plan(key, actors, pair);
-      if (!plan || plan.order.some(id => !activeIds.includes(id) || actors[id].dragging)) return false;
+      const ensemble=groups.includes(key);
+      const present=allActiveEnts();
+      const players=ensemble ? Object.fromEntries(present.map(a=>[a.id,{x:getEntWorldCx(a)}])) : actors;
+      const plan = troupe.plan(key, players, pair);
+      if (!plan || plan.order.some(id => !present.includes(getEnt(id)) || getEnt(id).dragging)) return false;
       cancelStack();
       endShow();
       cueSerial++;
       duetSerial++;
       markActivity();
       for (const id of plan.order) {
-        const actor = actors[id];
+        const actor = getEnt(id);
         routes.delete(id);
+        actor.act=null;
         actor.previewUntil = actor.symUntil = actor.extraUntil = 0;
         actor.seq = actor.seqThen = null;
       }
@@ -3908,12 +3949,13 @@
         }
       }
       options.onFeature?.(true);
-      (plan.duo?duoQueue:trioQueue).seen(key);
+      (plan.group?groupQueue:plan.duo?duoQueue:trioQueue).seen(key);
+      sinceGroup=plan.group?0:sinceGroup+1;
       triosInRow=plan.duo?0:triosInRow+1;
       duetUntil = now + plan.duration/speed;
       breatheUntil(duetUntil,rand(4000,6500));
       nextShow = duetUntil + rand(24500, 39000);
-      recordInteraction(plan.duo?'duo':'trio', key, now);
+      recordInteraction(plan.group?'group':plan.duo?'duo':'trio', key, now);
       advanceShow(now);
       renderAllFrames(now);
       syncMotionRaf();
@@ -3921,7 +3963,7 @@
     }
 
     function availableLeads(now,automatic) {
-      return activeMainActors().filter(a=>!isWorking(a) && !a.dragging &&
+      return activeMainActors().filter(a=>!a.outside && !isWorking(a) && !a.dragging &&
         (!automatic || (!a.ballisticActive && !a.leap && !a.stackedOn && a.y===0 &&
           roamIdle(a)==='auto' && !(a.extraUntil>now || a.previewUntil>now || a.snackUntil>now))));
     }
@@ -3947,6 +3989,16 @@
       nextShow=now+1700;
       const leads=availableLeads(now,true);
       const full=troupe.members.every(id=>leads.includes(actors[id]));
+      const ensemble=allActiveEnts().filter(a=>!isWorking(a) && !a.dragging && !a.ballisticActive &&
+        !a.stackedOn && !a.leap && !findDirectRider(a.id) && !(a.snackUntil>now || a.extraUntil>now)
+        && roamIdle(a)==='auto');
+      const extras=ensemble.some(a=>isMiniEnt(a)||a.id==='whale');
+      if(groups.length && ensemble.length>=2 && (leads.length<2 || extras && (sinceGroup>=1 || random()<.53)
+          || full && sinceGroup>1 && random()<.32)){
+        // Sometimes a smaller group breaks off, and everyone gets the next turn.
+        const skip=ensemble.length>4 && !sinceGroup && random()<.62 ? pickRoam(ensemble) : null;
+        return beginShow(groupQueue.take(),now,ensemble.filter(a=>a!==skip).map(a=>a.id));
+      }
       if (full && (triosInRow===0 || triosInRow<2 && random()<.65)) return beginShow(trioQueue.take(),now);
       const pair=choosePair(leads);
       return pair && beginShow(duoQueue.take(),now,pair);
@@ -4653,6 +4705,7 @@
       let cachedLift = 180;
       let lastSparkDragAt = 0;
       let moved = false;
+      let grip;
       let petTimer = 0;
       let petTriggered = false;
 
@@ -4788,6 +4841,10 @@
         }
         downX = evt.clientX;
         downY = evt.clientY;
+        if(options.lift && cyclePhase!=='edit'){
+          const r=domNode.getBoundingClientRect();
+          grip={dx:downX-r.left-r.width/2,dy:r.bottom-downY-3,mini};
+        }else grip=null;
         startY = ent.stackedOn ? computeWorldFootY(ent) : ent.y || 0;
         lastMoveX = evt.clientX;
         lastMoveY = evt.clientY;
@@ -4820,6 +4877,27 @@
           const dxTotal = evt.clientX - downX;
           const dyTotal = evt.clientY - downY;
           if (Math.hypot(dxTotal, dyTotal) < dragThreshold) return;
+          if(grip && freeRoam) {
+            // The original DOM keeps capture. Windows moves this pet's own
+            // small sprite surface, independently of the group's stage.
+            clearTimeout(petTimer);
+            lastMoveT=0;
+            activePointer=null;
+            cancelStack();
+            endShow();
+            if(cyclePhase==='return')startRoam(nowMs());
+            detachWithGravitySettle(ent.id);
+            resetActorTransient(ent);
+            ent.y=ent.extraUntil=ent.previewUntil=ent.symUntil=ent.snackUntil=0;
+            ent.outside={action:'dangle',dir:0};
+            domNode.dataset.outside='1';
+            const near=allActiveEnts().filter(e=>!findDirectRider(e.id)&&!isWorking(e))
+              .map(e=>[getEntWorldCx(e),computeWorldFootY(e)-mountStepH(e.id)]);
+            options.lift(ent.id,grip,near);
+            noticeFriend(ent,false);
+            renderAllFrames();
+            return;
+          }
           moved = true;
           clearTimeout(petTimer);
           if (cyclePhase === 'edit') ent.stackedOn = null;
@@ -5545,6 +5623,87 @@
       return [min(low,from),max(high,from)];
     }
 
+    let nextEncounter=0, hand=null, teasedUntil=0;
+    function noticeFriend(friend,back){
+      const now=nowMs();
+      if(reducedMotion || scene || stackPlan || travelling || quietLayout() || dozing ||
+          readBehavior().weights.gesture===0)return;
+      const x=getEntWorldCx(friend);
+      const buddy=allActiveEnts().filter(a=>a!==friend && !a.stackedOn && !a.dragging && !isWorking(a)
+        && !a.leap && !a.ballisticActive && !findDirectRider(a.id) && roamIdle(a)==='auto'
+        && abs(getEntWorldCx(a)-x)<150 && !(a.extraUntil>now||a.snackUntil>now))
+        .sort((a,b)=>abs(getEntWorldCx(a)-x)-abs(getEntWorldCx(b)-x))[0];
+      if(!buddy)return;
+      routes.delete(buddy.id);
+      const right=getEntWorldCx(buddy)<x;
+      if(isMiniEnt(buddy))crabsWave([buddy]);
+      else startClip(buddy,back?pickRoam(['wave','pet','lookNod']):pickRoam(['tilt','gaze','peek']),
+        rand(910,1450),{face:right?'right':'left',mirror:!right,sym:back?'heart':'q'});
+      nextRoam=max(nextRoam,now+1600);
+    }
+    function tease(x,y,now) {
+      const prev=hand;
+      if(!prev||now-prev.at>950||y < -105){
+        hand={x,at:now,sign:0,turns:0};
+        return false;
+      }
+      if(abs(x-prev.x)<18)return false;
+      const sign=x>prev.x?1:-1;
+      const turns=prev.turns+Number(prev.sign===-sign);
+      hand={x,at:now,sign,turns};
+      if(turns<2 || now<teasedUntil)return false;
+      hand=null;
+      teasedUntil=now+rand(6800,11000);
+      return true;
+    }
+    function nearby({type,x=readStageWidth()/2,y=-10,speed=0}) {
+      const now=nowMs(),width=readStageWidth();
+      if(!freeRoam || reducedMotion || travelling || scene || stackPlan || disposed ||
+          options.editingLayout || cyclePhase!=='roam' || dozing || now<duetUntil ||
+          readBehavior().weights.gesture===0)return;
+      const play=type==='mouse'&&tease(x,y,now);
+      if(!play&&type==='mouse'&&now<nextEncounter)return;
+      const friends=allActiveEnts().filter(a=>!isWorking(a)&&!a.leap&&!a.stackedOn&&!a.dragging&&
+        !a.ballisticActive&&!findDirectRider(a.id)&&roamIdle(a)==='auto'&&!(a.extraUntil>now || a.snackUntil>now));
+      friends.sort((a,b)=>abs(getEntWorldCx(a)-x)-abs(getEntWorldCx(b)-x));
+      const actor=(play && friends.find(a=>a.kind==='cat' && abs(getEntWorldCx(a)-x)<85)) || friends[0];
+      if(!actor)return;
+      const from=getEntWorldCx(actor),dir=x<from?-1:1;
+      if(type==='mouse' && Math.hypot(x-from,y+18)>106)return;
+      const fast=!play && type==='mouse' && speed>.85;
+      const face=dir<0?'left':'right';
+      const poses=type==='window'?['balance','peek','gaze']:type==='icon'?['tilt','peek','lookNod']:
+        type==='bar'?['flat','nightSip','yawn']:fast?['squash','wow','worry']:['gaze','tilt','lookNod'];
+      const duration=rand(1000,2050);
+      const [lo,hi]=walkingLane(actor,width);
+      const dest=clamp(fast?from-dir*34:x-dir*26,lo,hi);
+      routes.delete(actor.id);
+      if(play && !isMiniEnt(actor)){
+        const pose={cat:'chaseDot',dragon:'spinHop',clawd:'jiggle',whale:'whaleSpout'}[actor.kind];
+        startClip(actor,pose,2050,{face,mirror:dir<0,sym:'heart'});
+      }else if(type==='mouse'&&abs(dest-from)>12 && (fast || actor.kind==='cat'||isMiniEnt(actor)||random()<.25)){
+        beginWalkRoute(actor,now,width,dest,fast?80:rand(31,49));
+      }else if(isMiniEnt(actor))crabsWave([actor]);
+      else{
+        const pose=pickRoam(poses);
+          startClip(actor,pose,duration,{face,mirror:dir<0,sym:fast?'bang':null});
+      }
+      // Only a close neighbour sometimes imitates a startled or curious friend.
+      const second=friends.find(a=>a!==actor);
+      if(second && !isMiniEnt(second) && abs(getEntWorldCx(second)-from)<93 && random()<.46)
+        later(rand(330,680),()=>{
+          if(scene||travelling||stackPlan||second.outside||isWorking(second)||second.dragging||
+             second.stackedOn||second.leap||routes.has(second.id)||dozing||options.editingLayout)return;
+          startClip(second,fast?'tilt':'lookNod',1150,{face:faceToward(second,actor)});
+        });
+      nextEncounter=now+rand(3400,6900);
+      nextRoam=max(nextRoam,now+duration+800);
+      nextWalk=max(nextWalk,now+duration+950);
+      recordInteraction(play?'desktop-tease':'desktop-'+type,actor.id,now);
+      renderAllFrames(now);
+      syncMotionRaf();
+    }
+
     function startRoamWalk(ent, now, width) {
       const from = getEntWorldCx(ent);
       const [low, high] = walkingLane(ent,width);
@@ -6263,7 +6422,7 @@
 
     function stackTrio(now) {
       if (!troupe || reducedMotion || options.editingLayout || travelling ||
-          !troupe.members.every(id => activeIds.includes(id)) ||
+          !troupe.members.every(id => activeIds.includes(id) && !actors[id].outside) ||
           allActiveEnts().some(e => e.dragging) || availableHeight() < 118) return false;
       endShow();
       cancelStack();
@@ -6340,9 +6499,10 @@
 
     function performRandomAction(now) {
       if (!troupe || reducedMotion || duetUntil>now || now<quietUntil || options.editingLayout) return false;
-      const leads = troupe.members.map(id => actors[id]).filter(Boolean);
+      const leads = troupe.members.map(id => actors[id]).filter(a=>a&&!a.outside);
       const ready = leads.filter(a => !isWorking(a) && !a.stackedOn && !a.ballisticActive &&
         !a.dragging && !a.leap && !(a.extraUntil>now) && roamIdle(a)==='auto');
+      if(!ready.length && now>=nextShow)return tryAutoShow(now);
       if (!ready.length) return false;
       const weights = readBehavior().weights;
       if (now>=nextStack && weights.jump>0 && leads.length===3 &&
@@ -6353,7 +6513,7 @@
         nextRoam=max(nextRoam,now+600);
         return false;
       }
-      if (now>=nextShow && weights.theater>0 && ready.length>=2 && tryAutoShow(now)) return true;
+      if (now>=nextShow && weights.theater>0 && tryAutoShow(now)) return true;
       if (now >= nextSolo && weights.gesture > 0 && activity) {
         nextSolo = now+rand(16000,26000);
         const actor=pickRoam(ready.length>1?ready.filter(a=>a.id!==previousSolo):ready);
@@ -6489,7 +6649,7 @@
             markActivity();
             towerTransfer=null;
             routes.clear();
-            walkOrder=activeMainActors().sort((a,b)=>getEntWorldCx(a)-getEntWorldCx(b));
+            walkOrder=allActiveEnts().sort((a,b)=>getEntWorldCx(a)-getEntWorldCx(b));
             for (const actor of allActiveEnts()) {
               if (actor.dragging) continue;
               resetActorTransient(actor);
@@ -6682,21 +6842,55 @@
         playPreview(ent, nowMs());
         renderAllFrames();
       },
+      outside({id,action,dir=0,cx,dy,restore}){
+        const ent=getEnt(id);
+        if(restore&&ent){
+          detachWithGravitySettle(id);
+          resetActorTransient(ent);
+          ent.y=0;
+          ent.outside={action,dir};
+          ent.el.dataset.outside='1';
+        }
+        if(!ent?.outside)return;
+        if(action==='dock'){
+          delete ent.el.dataset.outside;
+          ent.outside=null;
+          resetActorTransient(ent);
+          ent.y=0;
+          if(isFin(cx)){
+            setEntWorldCx(ent,cx);
+            ent.y=dy || 0;
+            if(isWorking(ent)||!trySnapOntoTower(ent))ent.y=0;
+          }
+          if(travelling)walkOrder=allActiveEnts().sort((a,b)=>getEntWorldCx(a)-getEntWorldCx(b));
+          else if(!scene && !stackPlan)enforceGroundSeparation(ent.id,true);
+          if(!isMiniEnt(ent)&&!ent.stackedOn&&!isWorking(ent)&&!reducedMotion)startClip(ent,'happy',750);
+          markActivity();
+          noticeFriend(ent,true);
+          nextWalk=max(nextWalk,nowMs()+2100);
+        }else{
+          ent.outside={action,dir};
+          if(action==='dangle')resetActorTransient(ent);
+        }
+        renderAllFrames();
+      },
+      encounter:nearby,
       teamCue(action) {
         if (disposed || options.editingLayout || reducedMotion) return;
         if (action==='shuffleShow') {
           const ready=availableLeads(nowMs(),false);
-          if (troupe.members.every(id=>ready.includes(actors[id])) && random()<.62) action=trioQueue.take();
+          if (allActiveEnts().length>=2 && (ready.length<2 || random()<.52))action=groupQueue.take();
+          else if (troupe.members.every(id=>ready.includes(actors[id])) && random()<.62) action=trioQueue.take();
           else if(ready.length>=2)action=duoQueue.take();
           else return;
         }
         if (showNames.includes(action)) {
           const duo=duos.includes(action);
           const pair=duo && choosePair(availableLeads(nowMs(),false));
-          if (duo ? !pair : !troupe.members.every(id => activeIds.includes(id))) return;
+          if (duo ? !pair : !groups.includes(action) && !troupe.members.every(id => activeIds.includes(id))) return;
           if (allActiveEnts().some(e => e.dragging)) return;
           if (towerTransfer || allActiveEnts().some(e => e.leap || e.stackedOn || e.ballisticActive)) this.triggerDemo('unstack');
-          beginShow(action, nowMs(),pair);
+          beginShow(action, nowMs(),pair||undefined);
           return;
         }
         if (!['wave', 'coffee', 'cheer', 'rest'].includes(action)) return;
@@ -7004,6 +7198,7 @@
           lastInteraction: { ...lastInteraction },
           scene: scene && { key:scene.key,beat:scene.index,order:[...scene.order],speed:scene.speed,offsets:scene.offsets },
           jobs:{...working},
+          outside:cast().filter(e=>e.outside).map(e=>e.id),
           stackStep:stackPlan?.step ?? null,
           minis: miniCrabs.map((mc) => ({
             id: mc.id,

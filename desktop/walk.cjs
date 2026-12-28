@@ -68,6 +68,7 @@ function createWalker(random = Math.random) {
       const {type,point}=requested;
       requested=null;
       if (type==='home') setDestination(home,'back',now);
+      else if(type==='visit' && !reduced)setDestination(point,'out',now);
       else if (!reduced) {
         const p=type==='to' ? onScreen(point,nearest(areas,point)) : randomStop(areas,at,stops,random,point);
         setDestination(p,'out',now);
@@ -75,7 +76,10 @@ function createWalker(random = Math.random) {
     } else if (phase==='rest' && now>=deadline) {
       setDestination(home,'back',now);
     } else if (phase==='home' && !reduced && automatic && now>=deadline) {
-      setDestination(randomStop(areas,at,stops,random),'out',now);
+      const scenic=inputs.scenic && random()<.65 && inputs.scenic(areas,at,stops,random);
+      setDestination(scenic || randomStop(areas,at,stops,random),'out',now);
+    } else if(phase==='home' && !reduced && automatic && now>=deadline-3500) {
+      inputs.warm?.();
     }
   }
   function state() {
