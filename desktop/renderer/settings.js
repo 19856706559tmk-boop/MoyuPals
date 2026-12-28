@@ -151,7 +151,7 @@ function showUsage(data) {
   byId('source').textContent = source + at;
   const names = {dragon:'白龙',clawd:'螃蟹',cat:'紫猫'};
   const workers = Object.entries(data.jobs).map(([id,job])=>names[id]+' · '+(globalThis.MoyuActivity.labels[job] || '工作中')).join('，');
-  byId('relay').textContent = (workers || '三位搭子空闲中') +
+  byId('relay').textContent = (workers || '当前搭子空闲中') +
     ' · 已连接 ' + data.stations.join('、');
 }
 async function refreshUsage() {

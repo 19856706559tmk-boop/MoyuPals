@@ -16,7 +16,7 @@ function selectedText(handle) {
   });
 }
 
-function features({ data, send, app, host, ipcMain, fromSettings }) {
+function features({ data, send, app, host, ipcMain, fromSettings, onStage = () => true }) {
   const file = path.join(data, 'options.json');
   const config = readSmall(file);
   const prefs = { roam: config?.roam !== false, eco: config?.eco !== false,
@@ -26,6 +26,9 @@ function features({ data, send, app, host, ipcMain, fromSettings }) {
   const startedAt = Date.now();
   const latest = new Map();
   let translator, sending = false, lastPayload = '', jobs = {}, travelling = false, direction = 1, phase = 'home';
+  // A dismissed pet may still have work in progress. Keep monitoring its
+  // client so rejoining shows the latest task, without disturbing the cast.
+  const visibleJobs = () => Object.fromEntries(Object.entries(jobs).filter(([id])=>onStage(id)));
 
   function usage() {
     const current = host();
@@ -37,7 +40,7 @@ function features({ data, send, app, host, ipcMain, fromSettings }) {
       values = sample.claude(prefs.plan);
       if (values.at < startedAt - 15000) values = {free:prefs.plan === 'free'};
     } else if (kind === 'openai' && mode === 'codex') values = sample.openai(mode);
-    return { client, ...values, prefs, jobs, stations: [...latest.keys()].map(key => names[key]) };
+    return { client, ...values, prefs, jobs:visibleJobs(), stations: [...latest.keys()].map(key => names[key]) };
   }
 
   function activityFor(kind, state, now) {
@@ -86,7 +89,7 @@ function features({ data, send, app, host, ipcMain, fromSettings }) {
   function power() {
     const current = host();
     const payload = { eco:prefs.eco, active:!!current?.foreground && phase==='home' && !travelling,
-      kind:current?.kind, travelling, direction, phase, jobs };
+      kind:current?.kind, travelling, direction, phase, jobs:visibleJobs() };
     const signature = JSON.stringify(payload);
     if (signature === lastPayload) return;
     lastPayload = signature;

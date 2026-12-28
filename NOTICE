@@ -159,3 +159,6 @@ bounded log reads, lazy translation, on-demand resource release, and
 display-paced motion for the transparent desktop overlay. Roster parsing
 was separated from the Pixel Companion sprite engine to avoid duplicate
 initialization. Added rendering and multi-window regression tests.
+
+MoyuPals 1.5.0, 2026-12-28. Added per-pet and whole-team exit actions,
+session-only dismissal, clean launcher shutdown and a local restart shortcut.

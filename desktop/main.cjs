@@ -78,6 +78,9 @@ let currentTheme;
 let nextThemeSample = 0;
 let lastHostTheme = null;
 let quitting = false;
+let exitRequested = false;
+// Matched by MoyuPalsWatcher.cs. Ordinary client closures must keep auto-start alive.
+const userExitCode = 42;
 let timer;
 let pointerTimer;
 let capturing = false;
@@ -163,9 +166,11 @@ function readConfig() {
 
 function setConfig(patch) {
   const next = normalizeConfig({ ...config, ...patch });
-  writeConfig(troupe.opening(next));
+  // Changing the cast only affects this session. Keep saved layouts and preferences.
+  if (Object.keys(patch).some(key => key !== 'mascot' && key !== 'minis')) writeConfig(troupe.opening(next));
   config = next;
   send('config', config);
+  if (patch.mascot !== undefined || patch.minis !== undefined) pals?.power();
   return config;
 }
 
@@ -321,30 +326,58 @@ const actorLabels = {
 };
 const mainKeys = { clawd: 'c', cat: 'k', dragon: 'd', whale: 'w' };
 
+function onStage(actor) {
+  const key = mainKeys[actor];
+  return key ? Boolean(parseMascotSpec(config.mascot)?.[key]) : config.minis.includes(actor);
+}
+
+function exitAll() {
+  if (quitting || exitRequested) return;
+  exitRequested = true;
+  if (settingsWindow && !settingsWindow.isDestroyed()) {
+    // Let the settings page finish saving pending changes before leaving.
+    settingsWindow.once('closed', () => app.quit());
+    settingsWindow.close();
+  } else app.quit();
+}
+
 function openCompanionMenu(id, x, y, context) {
   if (editingLayout || !overlay?.isVisible()) return;
   syncTheme(true);
-  const roster = parseMascotSpec(config.mascot);
-  const checked = (actor) => mainKeys[actor] ? Boolean(roster[mainKeys[actor]]) : config.minis.includes(actor);
-  const count = actorIds.filter(checked).length;
-  const ensureTrio = () => {
-    if (!troupe.members.every(checked)) setConfig({ mascot: troupe.roster, minis: [], stacks: {} });
+  const checked = onStage;
+  const present = actorIds.filter(checked);
+  const count = present.length;
+  const fullTrio = troupe.members.every(checked);
+  const setPresent = (actor, enabled) => {
+    if (!actorIds.includes(actor) || checked(actor) === enabled) return;
+    if (!enabled && actorIds.filter(checked).length===1) return exitAll();
+    const next = parseMascotSpec(config.mascot);
+    const key = mainKeys[actor];
+    const minis = miniIds.filter(mini => mini === actor ? enabled : config.minis.includes(mini));
+    if (key) next[key] = enabled;
+    setConfig({ mascot: encodeMascotSpec({ ...next, minis: minis.length > 0 }), minis });
   };
   const toggle = (actor, label) => ({
     label, type: 'checkbox', checked: checked(actor), enabled: count > 1 || !checked(actor),
-    click: () => {
-      const next = { ...parseMascotSpec(config.mascot) };
-      const key = mainKeys[actor];
-      const enabled = key ? !next[key] : !config.minis.includes(actor);
-      const minis = miniIds.filter((mini) => mini === actor ? enabled : config.minis.includes(mini));
-      if (key) next[key] = enabled;
-      setConfig({ mascot: encodeMascotSpec({ ...next, minis: minis.length > 0 }), minis });
-    },
+    click: () => setPresent(actor, !checked(actor)),
   });
+  const ordered = present.includes(id) ? [id,...present.filter(actor=>actor!==id)] : present;
+  const exitMenu = {
+    label: '退出宠物',
+    submenu: [
+      ...ordered.map(actor => ({
+        label: (actor===id ? '退出这只 · ' : '退出 ') + actorLabels[actor] + (count===1 ? '（最后一只）' : ''),
+        hint: count===1 ? '这是最后一只，退出后将关闭摸鱼搭子' : '可在「本次登场」中重新叫回',
+        click: () => setPresent(actor,false),
+      })),
+      { type:'separator' },
+      { label:'全部退出', danger:true, hint:'关闭摸鱼搭子，保留所有客户端和开机启动设置', click:exitAll },
+    ],
+  };
   const rosterMenu = {
     label: '本次登场',
     submenu: [
-      { label: '三位搭子', click: () => setConfig({ mascot: troupe.roster, minis: [], stacks: {} }) },
+      { label: '三位搭子', click: () => setConfig({ mascot: troupe.roster, minis: [] }) },
       ...actorIds.map((actor) => toggle(actor, actorLabels[actor])),
       { type: 'separator' },
       { label: '全员登场', click: () => setConfig({ mascot: 'quad-minis', minis: miniIds }) },
@@ -355,10 +388,7 @@ function openCompanionMenu(id, x, y, context) {
   }));
   const team = (label, command, enabled = true) => ({ label, enabled, click: () => send('team-action', command) });
   const interactions = [
-    { label: '三宠叠罗汉', random: !context?.fullTower, click: () => {
-      ensureTrio();
-      arrange('stack');
-    } },
+    { label: '三宠叠罗汉', enabled:fullTrio, random: !context?.fullTower, click: () => arrange('stack') },
     { ...team('落地集合', 'unstack'), random: context?.tower === true },
     team('伙伴小剧场', 'theater'),
     team('彩虹彩蛋', 'rainbow', checked('cat') && config.rainbow !== 'off' && config.presentation.cat?.effect !== false),
@@ -375,11 +405,8 @@ function openCompanionMenu(id, x, y, context) {
   const teamMenu = {
     label: '伙伴互动',
     submenu: [
-      { label: '三宠小剧场', submenu: Object.entries(troupe.titles).map(([key, label]) => ({
-        label, click: () => {
-          ensureTrio();
-          pals.signal(key);
-        },
+      { label: '三宠小剧场', enabled:fullTrio, submenu: Object.entries(troupe.titles).map(([key, label]) => ({
+        label, click: () => pals.signal(key),
       })) },
       { label: '接力招手', click: () => pals.signal('wave') },
       { label: '一起喝咖啡', click: () => pals.signal('coffee') },
@@ -390,7 +417,7 @@ function openCompanionMenu(id, x, y, context) {
       { label: '回到默认布局', click: () => arrange('home') },
     ],
   };
-  const actions = [teamMenu, rosterMenu, { label: '编辑默认布局…', click: () => {
+  const actions = [{ label: '编辑默认布局…', click: () => {
     editingLayout = true;
     send('edit-layout');
   } }, { label: '自定义设置…', click: openSettings }];
@@ -405,7 +432,6 @@ function openCompanionMenu(id, x, y, context) {
       if (idle !== 'auto' && idle !== 'still') send('character-action', { id, action: idle });
     };
     actions.unshift(
-      toggle(id, actorLabels[id] + '登场'),
       {
         label: '外观与造型',
         submenu: [
@@ -449,8 +475,6 @@ function openCompanionMenu(id, x, y, context) {
     );
   }
   const habitatMenu = { label: '摆件', submenu: radioRows(habitatChoices, config.habitat, habitat => setConfig({ habitat })) };
-  if (actorIds.includes(id)) actions.splice(actions.indexOf(rosterMenu) + 1, 0, habitatMenu);
-  else actions.unshift(habitatMenu);
   const guide = (type,value) => { walker.request(type,value); placeOverlay(); };
   const walks = [
     { label:'出去走走',enabled:!reducedMotion,click:()=>guide('out') },
@@ -459,7 +483,7 @@ function openCompanionMenu(id, x, y, context) {
       label:'去显示器 '+(i+1)+' 散步', enabled:!reducedMotion,click:()=>guide('screen',d.id)
     })) : []),
   ];
-  actions.unshift({label:'结伴散步',submenu:walks});
+  actions.unshift({label:'结伴散步',submenu:walks}, teamMenu, rosterMenu, exitMenu, {type:'separator'}, habitatMenu);
   actions.unshift({ label: clientSession?.kind === 'antigravity' ? '摸鱼搭子 · 伙伴设置' : '摸鱼搭子 · 用量与翻译', click: openSettings });
   const handlers = [];
   const describe = (items) => items.map(({ click, submenu, ...entry }) => ({
@@ -700,10 +724,11 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
     clearInterval(pointerTimer);
     stopWalking();
     const cleanup=monitor.close();
-    if (cleanup) {
+    if (cleanup || exitRequested) {
       event.preventDefault();
-      const finish=setTimeout(()=>app.quit(),1800);
-      cleanup.finally(()=>{ clearTimeout(finish); app.quit(); });
+      const finish = () => exitRequested ? app.exit(userExitCode) : app.quit();
+      const timeout = setTimeout(finish,1800);
+      Promise.resolve(cleanup).finally(()=>{ clearTimeout(timeout); finish(); });
     }
   });
   app.whenReady().then(async () => {
@@ -732,7 +757,7 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
     config = readConfig();
     installIpc();
     pals = require('./pals.cjs').features({
-      data: settingsDir, send, app, ipcMain, host: () => clientSession, fromSettings: settingsSender,
+      data: settingsDir, send, app, ipcMain, host: () => clientSession, fromSettings: settingsSender, onStage,
     });
     nativeTheme.on('updated', () => { lastHostTheme = null; syncTheme(true); });
     for (const name of ['display-added','display-removed','display-metrics-changed']) {

@@ -10,6 +10,9 @@ using System.Text;
 
 internal static class MoyuPalsWatcher
 {
+    // Only the explicit menu action stops the launcher. Closing a client or
+    // an unexpected overlay exit keeps the normal automatic recovery path.
+    private const int UserExitCode = 42;
     // Look only at top-level visible windows. Process.GetProcessesByName
     // took a full process snapshot up to four times per idle poll.
     private delegate bool Inspect(IntPtr h, IntPtr data);
@@ -74,7 +77,10 @@ internal static class MoyuPalsWatcher
                     {
                         using (var overlay = Process.Start(request))
                         {
-                            if (overlay != null) overlay.WaitForExit();
+                            if (overlay != null) {
+                                overlay.WaitForExit();
+                                if (overlay.ExitCode == UserExitCode) return;
+                            }
                         }
                     }
                     catch (System.ComponentModel.Win32Exception) { return; }

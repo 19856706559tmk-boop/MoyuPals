@@ -128,6 +128,8 @@ function Stop-MoyuLauncher {
 }
 
 function Set-MoyuLauncher {
+    $manual = Join-Path $root '启动摸鱼搭子.lnk'
+    $owned = !(Test-Path -LiteralPath $manual) -or $shell.CreateShortcut($manual).TargetPath -eq $watcher
     if ($enabled.Count) {
         $flags = ($enabled | ForEach-Object { '--' + $_.ToLowerInvariant() }) -join ' '
         $link = $shell.CreateShortcut($shortcut)
@@ -137,9 +139,20 @@ function Set-MoyuLauncher {
         $link.Description = '摸鱼搭子 · 三宠结伴'
         $link.Save()
         if ($shell.CreateShortcut($shortcut).Arguments -ne $flags) {throw '启动项检查失败'}
+        if ($owned) {
+            $launch = $shell.CreateShortcut($manual)
+            $launch.TargetPath = $watcher
+            $launch.WorkingDirectory = $desktop
+            $launch.Arguments = $flags
+            $launch.Description = '重新启动摸鱼搭子，跟随已启用的客户端'
+            $launch.Save()
+        } else {
+            Write-Warning '已保留同名快捷方式。可通过 Windows 启动文件夹中的 MoyuPals 重新打开。'
+        }
         Start-Process -FilePath $watcher -ArgumentList $flags -WorkingDirectory $desktop -WindowStyle Hidden
-    } elseif (Test-Path -LiteralPath $shortcut) {
-        Remove-Item -LiteralPath $shortcut
+    } else {
+        if (Test-Path -LiteralPath $shortcut) {Remove-Item -LiteralPath $shortcut}
+        if ($owned -and (Test-Path -LiteralPath $manual)) {Remove-Item -LiteralPath $manual}
     }
     foreach ($path in $legacyLinks) {
         if ($shell.CreateShortcut($path).TargetPath -eq $legacyWatcher) {Remove-Item -LiteralPath $path}

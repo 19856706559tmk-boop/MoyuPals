@@ -56,6 +56,8 @@ function drawMenu() {
     const button = document.createElement('button');
     button.type = 'button';
     button.disabled = entry.enabled === false;
+    if (entry.hint) button.title = entry.hint;
+    if (entry.danger) button.dataset.danger = '';
     button.append(document.createElement('span'));
     button.firstChild.textContent = entry.label;
     button.setAttribute('role', entry.type === 'checkbox' || entry.type === 'radio' ? 'menuitem' + entry.type : 'menuitem');

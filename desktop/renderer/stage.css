@@ -200,7 +200,17 @@
 }
 
 #companion-menu button:disabled { opacity: .47; }
+#companion-menu button[data-danger] { color: var(--error); }
+#companion-menu button[data-danger]:enabled:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--error) 10%, var(--surface));
+  color: var(--error);
+  box-shadow: none;
+}
 #companion-menu button::before { content: ""; grid-column: 1; grid-row: 1; }
+#companion-menu button[data-danger]::before {
+  content: "×";
+  font: 17px/1 "Segoe UI", sans-serif;
+}
 #companion-menu button > span { grid-column: 2; grid-row: 1; text-align: start; }
 #companion-menu button::after { grid-column: 3; grid-row: 1; }
 #companion-menu button[aria-checked="true"]::before {
