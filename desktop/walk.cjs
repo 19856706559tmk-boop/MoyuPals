@@ -5,6 +5,7 @@ function createWalker(random = Math.random) {
   let at, home, homeHandle, destination, areas, stops;
   let phase='home', deadline=Infinity, paused=false, direction=1, leg, previous;
   let duration=15, requested=null, reduced=false, automatic=false;
+  let fallSpeed=0;
   const delay = () => 90000+Math.round(random()*60000);
   function setDestination(target,mode,now) {
     destination=target;
@@ -18,7 +19,7 @@ function createWalker(random = Math.random) {
   function arrive(now) {
     at={...destination};
     leg=null;
-    if (phase==='out') {
+    if (phase==='out'||phase==='down') {
       phase='rest';
       deadline=now+14000+Math.round(random()*12000);
     } else {
@@ -62,7 +63,7 @@ function createWalker(random = Math.random) {
       setDestination(home,'back',now);
     }
     if (reduced && (phase!=='home' || dist(at,home)>2)) setDestination(home,'back',now);
-    if (disable && (phase==='out' || phase==='rest')) setDestination(home,'back',now);
+    if (disable && ['out','rest','down'].includes(phase)) setDestination(home,'back',now);
     if (paused) return;
     if (requested) {
       const {type,point}=requested;
@@ -71,13 +72,20 @@ function createWalker(random = Math.random) {
       else if(type==='visit' && !reduced)setDestination(point,'out',now);
       else if (!reduced) {
         const p=type==='to' ? onScreen(point,nearest(areas,point)) : randomStop(areas,at,stops,random,point);
-        setDestination(p,'out',now);
+        setDestination(type==='to'?p:inputs.supported?.(p)??p,'out',now);
       }
     } else if (phase==='rest' && now>=deadline) {
       setDestination(home,'back',now);
+    } else if(phase==='rest' && at.landmark && inputs.supported){
+      const spot=inputs.supported(at);
+      if(spot.y>at.y+2){
+        fallSpeed=0;
+        setDestination(spot,'down',now);
+      }
     } else if (phase==='home' && !reduced && automatic && now>=deadline) {
       const scenic=inputs.scenic && random()<.65 && inputs.scenic(areas,at,stops,random);
-      setDestination(scenic || randomStop(areas,at,stops,random),'out',now);
+      const p=scenic || randomStop(areas,at,stops,random);
+      setDestination(inputs.supported?.(p)??p,'out',now);
     } else if(phase==='home' && !reduced && automatic && now>=deadline-3500) {
       inputs.warm?.();
     }
@@ -95,6 +103,12 @@ function createWalker(random = Math.random) {
     previous=now;
     if (!state().walking) return state();
     const surface=nearest(areas,at);
+    if(phase==='down'){
+      fallSpeed=Math.min(1530,fallSpeed+2460*seconds);
+      at={...at,y:at.y+fallSpeed*seconds*surface.scale};
+      if(at.y>=destination.y)arrive(now);
+      return state();
+    }
     if (!leg || nearest(areas,leg).id===surface.id && leg!==destination && dist(at,leg)<3) {
       leg=nextLeg(at,destination,areas);
     }
@@ -111,6 +125,10 @@ function createWalker(random = Math.random) {
     }
     return state();
   }
-  return {sync,step,state,request};
+  function postpone(now){
+    if(phase==='home')deadline=now+delay();
+    if(phase==='rest')deadline=now+6500;
+  }
+  return {sync,step,state,request,postpone};
 }
 module.exports = {createWalker};

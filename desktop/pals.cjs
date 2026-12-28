@@ -20,6 +20,7 @@ function features({ data, send, app, host, ipcMain, fromSettings, onStage = () =
   const file = path.join(data, 'options.json');
   const config = readSmall(file);
   const prefs = { roam: config?.roam !== false, eco: config?.eco !== false, interact:config?.interact!==false,
+    trails:config?.trails!==false,gravity:config?.gravity!==false,
     plan: config?.plan === 'free' ? 'free' : 'auto' };
   const sample = { openai: makeMonitor(false), claude: makeMonitor(true) };
   const activityFile = path.resolve(__dirname, '../claude/activity.json');
@@ -110,6 +111,8 @@ function features({ data, send, app, host, ipcMain, fromSettings, onStage = () =
     const next = { ...prefs };
     if (typeof patch?.roam === 'boolean') next.roam = patch.roam;
     if (typeof patch?.interact === 'boolean') next.interact=patch.interact;
+    if (typeof patch?.trails === 'boolean') next.trails=patch.trails;
+    if (typeof patch?.gravity === 'boolean') next.gravity=patch.gravity;
     if (typeof patch?.eco === 'boolean') next.eco = patch.eco;
     if (host()?.kind === 'claude' && ['free', 'auto'].includes(patch?.plan)) next.plan = patch.plan;
     fs.writeFileSync(file + '.tmp', JSON.stringify(next));
@@ -139,7 +142,7 @@ function features({ data, send, app, host, ipcMain, fromSettings, onStage = () =
     } finally { sending = false; }
   });
   app.on('before-quit', () => translator?.stop());
-  return { signal, report, prefs, power, usage, closePanel() {
+  return { signal, report, prefs, power, usage, working:()=>Object.keys(visibleJobs()).length>0, closePanel() {
     translator?.stop();
     translator=undefined;
   }};

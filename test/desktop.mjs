@@ -40,7 +40,7 @@ test('A perched companion rides a moved window, reacts when it vanishes and walk
   let mouse={x:1010,y:287},windows=[front],held=true,drawn,closed=false,events=[];
   const api=outings({owner:1n,displays:()=>[scaled,monitor],
     stage:()=>({x:920,y:80,width:612,height:405,inset:0}),
-    prefs:()=>({eco:true,interact:true,still:()=>false}),
+    prefs:()=>({eco:true,gravity:false,interact:true,still:()=>false}),
     send:(key,value)=>events.push(value),release(){},cursor:()=>mouse,down:()=>held,
     frames:()=>windows,icons:()=>icons,random:()=>.37,create:()=>({
       paint(frame,scale,x,y){drawn={x,y};},move(x,y){drawn={x,y};},close(){closed=true;}

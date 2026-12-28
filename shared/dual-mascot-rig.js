@@ -2,7 +2,8 @@
 // MoyuPals · 2026-12-26. Three-actor scenes, optional habitat and shared motion clock.
 // Derived from RMvdesi/obsidian-prism; 60fps motion & zero-lag drag improvements: NandaNg314 (see NOTICE).
 (function (root, factory) {
-  const api = factory();
+  const cjs=typeof module==='object' && module.exports;
+  const api = factory(cjs?require('./bodies.js'):root.MoyuBodies,cjs?require('./trail.js'):root.MoyuTrail);
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
   } else {
@@ -12,7 +13,7 @@
       window.__agPrismMascotArt = api.mascotArt;
     }
   }
-})(typeof globalThis !== 'undefined' ? globalThis : window, function () {
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (bodies,trail) {
   'use strict';
 
   /**
@@ -1598,7 +1599,6 @@
     let nextWalk = 0;
     let towerTransfer = null;
     const routes = new Map();
-    let groundOverlaps = new Map();
     const quietLayout = () => cyclePhase === 'rest' || cyclePhase === 'edit';
     let lastActivityAt = nowMs();
     let lastHandoffAt = 0;
@@ -1846,10 +1846,9 @@
     const miniById = new Map(miniCrabs.map((m) => [m.id, m]));
     const getEnt = (id) => (hasOwn(actors, id) ? actors[id] : miniById.get(id) || null);
     const isMiniEnt = (ent) => Boolean(ent?.kind === 'mini');
-    const entHalfW = (ent) => (isMiniEnt(ent) ? 13 : 22);
-    const supportStep = { clawd: 29, cat: 32, dragon: 32, whale: 26, cowboy: 13, shades: 9, wizard: 15 };
-    const mountStepH = (holderId) => keepTowerSilhouettes && supportStep[holderId]
-      ? supportStep[holderId] : hasOwn(actors, holderId) ? 26 : 16;
+    const entHalfW = (ent) => bodies.radius(ent.id);
+    const mountStepH = (holderId) => keepTowerSilhouettes
+        ? bodies.support(holderId) : hasOwn(actors, holderId) ? 26 : 16;
     const hasManualPosition = (ent) => !freeRoam && isFin(options.positions?.[ent.id]);
     const cast = () => (miniPileEnabled ? [...activeMainActors(), ...miniCrabs] : activeMainActors());
     const allActiveEnts = () => cast().filter(a=>!a.outside);
@@ -2355,7 +2354,11 @@
     };
 
     const enforceGroundSeparation = (lockedId = null, force = false) => {
-      if (freeRoam && !force) { syncAllStackedFollowers(); return; }
+      if (freeRoam) {
+        personalSpace(nowMs(),lockedId,force);
+        syncAllStackedFollowers();
+        return;
+      }
       const { minX, maxX } = stageBoundsX();
       const groundList = [];
       for (const e of allActiveEnts()) {
@@ -2967,19 +2970,24 @@
       if (scene ? !motionFrame && !fxCanvasCleared : fxNow-lastChromaFxAt < 32) return;
       lastChromaFxAt = fxNow;
       fxCanvasCleared = false;
-      const wCss = max(240, readStageWidth());
+      const wide=scene?.wide;
+      const wCss = wide?scene.width:max(240, readStageWidth());
       const hCss = 160;
-      const tw = round(wCss * dpr);
-      const th = round(hCss * dpr);
+      // Pixel-art props use a 1x backing store for a monitor-wide run. The
+      // small character canvases retain their original high-DPI resolution.
+      const res=wide?1:dpr;
+      const tw = round(wCss * res);
+      const th = round(hCss * res);
       if (fxCanvas.style?.display === 'none') fxCanvas.style.display = '';
       if (fxCanvas.width !== tw || fxCanvas.height !== th) {
+        fxCanvas.style.left=wide?(-scene.offset)+'px':'0px';
         fxCanvas.width = tw;
         fxCanvas.height = th;
         if (fxCanvas.style) { fxCanvas.style.width = `${wCss}px`; fxCanvas.style.height = `${hCss}px`; }
       }
       const ctx = fxCanvas._ctx || (fxCanvas._ctx = fxCanvas.getContext('2d'));
       if (!ctx) { chromaSparks.length = 0; releaseFxCanvas(); return; }
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.setTransform(res, 0, 0, res, 0, 0);
       ctx.clearRect(0, 0, wCss, hCss);
       ctx.imageSmoothingEnabled = false;
       for (let i = chromaSparks.length - 1; i >= 0; i--) {
@@ -2994,9 +3002,32 @@
       }
       if (scene) {
         const elapsed=(fxNow-scene.start)*scene.speed;
+        if(wide){
+          const state=trail.frame(scene,elapsed);
+          scene.phase=state.phase;
+          scene.offsets=state.actors;
+          for(const part of state.actors){
+            const actor=getEnt(part.id);
+            if(!actor || actor.outside)continue;
+            actor.showMotion={...part,x:part.x-scene.offset};
+            if(isMiniEnt(actor))applyMiniTransform(actor,actor.px,0,miniZ(actor));
+            else applyActorTransform(actor,fxNow);
+          }
+          trail.paint(ctx,scene,state,hCss-4);
+          return;
+        }
         let xs=scene.order.map(id=>getEntWorldCx(getEnt(id)));
         if (scene.gap || scene.duo || scene.group) {
           const offsets=troupe.motion(scene,elapsed,xs,wCss);
+          // Other companions may be standing inside a duet's path. Keep the
+          // original left/right order and draw props at the corrected hands.
+          const cast=allActiveEnts().filter(a=>!a.stackedOn).map(actor=>{
+            const i=scene.order.indexOf(actor.id), origin=getEntWorldCx(actor);
+            return {id:actor.id,prev:origin,x:offsets[i]?.x??origin,y:offsets[i]?.y??actor.y,
+              lo:30,hi:wCss-30,fixed:i<0,busy:i<0&&isWorking(actor),i};
+          });
+          bodies.resolve(cast);
+          for(const b of cast)if(b.i>=0)offsets[b.i].x=b.x;
           scene.offsets=offsets;
           xs=offsets.map((o,i)=>{
             const actor=getEnt(scene.order[i]);
@@ -3083,7 +3114,8 @@
     };
     let lastChromaStepTick = -1;
     function visibleAction(actor,now) {
-      if (actor.dragging || actor.outside?.action==='dangle' || actor.stackedOn || stackPlan && !actor.outside || options.editingLayout) return '';
+      if (actor.dragging || actor.outside?.action==='dangle' || stackPlan && !actor.outside || options.editingLayout) return '';
+      if(actor.stackedOn)return working[actor.id]||'';
       return working[actor.id] || (!travelling && actor.extraUntil > now ? actor.extraAction : '');
     }
 
@@ -3091,7 +3123,17 @@
       if (!actor.actionLayer) return;
       const action = visibleAction(actor,now);
       const frame = reducedMotion ? 0 : tickIdx;
-      if (actor.lastAction === action && (!action || actor.actionFrame === frame)) return;
+      const side=action && activity.labels[action] && !actor.outside && findDirectRider(actor.id)
+        ? (getEntWorldCx(actor)>readStageWidth()-108?'left':'right') : '';
+      if (actor.lastAction === action && side===actor.badgeSide && (!action || actor.actionFrame === frame)) return;
+      actor.badgeSide=side;
+      if(side){
+        actor.el.dataset.carryLabel=activity.labels[action];
+        actor.el.dataset.labelSide=side;
+      }else if(actor.el.dataset.carryLabel){
+        delete actor.el.dataset.carryLabel;
+        delete actor.el.dataset.labelSide;
+      }
       if (actor.lastAction !== action) {
         actor.actionTick = frame;
         actor.lastAction = action;
@@ -3103,6 +3145,18 @@
       actor.actionFrame = frame;
       actor.actionContext.clearRect(0,0,CANVAS_W,CANVAS_H);
       if (action) activity.draw(actor.actionContext,action,actor.id,frame-actor.actionTick);
+      if(side)actor.actionContext.clearRect(0,0,CANVAS_W,45);
+    }
+
+    function localBodies(){
+      return allActiveEnts().map(ent=>{
+        const root=getTowerRoot(ent.id);
+        const ready=!scene && !travelling && !stackPlan && !towerTransfer &&
+          !ent.leap&&!ent.ballisticActive&&!ent.dragging&&!findDirectRider(ent.id)&&
+          root && !root.leap&&!root.ballisticActive&&!root.dragging&&root.y===0;
+        return {id:ent.id,x:ent.showMotion?.x??getEntWorldCx(ent),
+          y:computeWorldFootY(ent)+(ent.showMotion?.y||0),busy:isWorking(ent),ready:!!ready};
+      });
     }
 
     const renderAllFrames = (now = nowMs()) => {
@@ -3290,7 +3344,7 @@
 
         const crystalActive = id === 'clawd' && orchestrator && !hasRider && !crabRiding();
         const layers = buildClipLayers(a.kind, effectivePose, localTick, {
-          clipTick: inspectState ? inspectState.tick : inShow ? max(0,localTick-floor(scene.beats[scene.index][0]/TICK)) : max(0, tickIdx - (previewing ? a.previewTick : a.clipStartTick)),
+          clipTick: inspectState ? inspectState.tick : inShow && !scene.wide ? max(0,localTick-floor(scene.beats[scene.index][0]/TICK)) : max(0, tickIdx - (previewing ? a.previewTick : a.clipStartTick)),
           sym: !effects ? null : previewing ? a.kind === 'cat' ? 'heart' : 'spark' : sym,
           effectSymbol: effects && effectStyle(a, previewing ? 'preview' : sym ? 'symbol' : 'clip',
             previewing ? a.previewUntil : sym ? a.symUntil : `${effectivePose}:${a.clipStartTick}`),
@@ -3305,7 +3359,7 @@
           reduced: reducedMotion,
           crystal: crystalActive,
           crystalBob: !reducedMotion && floor(tickIdx / 6) % 2 === 1,
-          eyeScan: a.outside?.dir || (travelling ? heading : inspectState ? 0 : a.eyeScan || fx.glance),
+          eyeScan: a.outside?.dir || a.showMotion?.face || (travelling ? heading : inspectState ? 0 : a.eyeScan || fx.glance),
           noShadow: a.dragging || a.outside?.action==='dangle' || a.y < -2 || a.showMotion?.y < -2 || !!a.stackedOn,
           dir: travelling ? (heading<0?'left':'right') : a.faceDir || (a.vx < 0 || a.patrolDir < 0 ? 'left' : 'right'),
         });
@@ -3325,7 +3379,7 @@
           spawnChromaBurst(getEntWorldCx(a), computeWorldFootY(a) - 6, 1, true);
         }
 
-        const flip = a.outside?.dir ? a.kind==='cat' && a.outside.dir>0 : travelling ? a.kind==='cat' && heading>0 : inspectState ? inspectState.mirror : !stableTower &&
+        const flip = a.showMotion?.face ? a.kind==='cat' && a.showMotion.face>0 : a.outside?.dir ? a.kind==='cat' && a.outside.dir>0 : travelling ? a.kind==='cat' && heading>0 : inspectState ? inspectState.mirror : !stableTower &&
           (a.lastAction === 'moonwalk' ? a.patrolDir > 0 : !!a.mirror);
         const rulerOn = !!(inspectState?.ruler);
         let bLv = 0;
@@ -3573,7 +3627,7 @@
             else if(pose==='sleep'||pose==='flat'||pose==='squash')targetSprite=miniBlinkFrame(MINI_SPRITES[mc.id]);
             else if(!['idle','gaze','tilt','lookNod'].includes(pose))targetSprite=anim.trick;
           }
-          const targetMirror = mc.outside?mc.outside.dir<0:actPos ? !!actPos.mirror : !!(moving && mc.dir < 0);
+          const targetMirror = mc.showMotion?.face?mc.showMotion.face<0:mc.outside?mc.outside.dir<0:actPos ? !!actPos.mirror : !!(moving && mc.dir < 0);
           const targetTy = stableTower ? 0 : previewing ? reducedMotion ? 0 : -2 : actPos ? actPos.hopPx : hopPx;
           const mcDirect = syncDirectMotionDomAttr(mc, mc.canvas);
           let targetX;
@@ -3643,7 +3697,8 @@
         syncMascotDragRootAttr();
       }
 
-      if (!freeRoam) {
+      if (freeRoam)personalSpace(now);
+      else {
         const draggingMain = activeMainActors().find((a) => a.dragging);
         enforceGroundSeparation(
           draggingMain ? draggingMain.id : (miniCrabs.find((m) => m.dragging) || {}).id || null
@@ -3662,6 +3717,9 @@
         }
       }
       stepAndPaintChromaFx();
+      if(options.localBodies && cast().some(ent=>ent.outside)){
+        options.localBodies(localBodies());
+      }
       if(options.paintPet)for(const ent of cast()){
         if(!ent.outside)continue;
         const key=isMiniEnt(ent)?ent.lastFrameKey:ent.lastRender.frameIdx+'|'+ent.lastRender.flip+'|'+ent.lastAction+'|'+(ent.lastAction?ent.actionFrame:'');
@@ -3872,6 +3930,7 @@
 
     function endShow() {
       if (!scene) return;
+      const completed=scene;
       const guest=scene.guest;
       if(guest && guest.overrideUntil===scene.watchUntil) guest.overrideUntil=0;
       for (const id of scene.order) {
@@ -3885,6 +3944,16 @@
         }
       }
       scene = null;
+      if(completed.wide){
+        const now=nowMs();
+        duetUntil=now;
+        quietUntil=now+4400;
+        nextRoam=now+2400;
+        nextWalk=now+3700;
+        nextShow=max(now+13000,min(nextShow,now+26000));
+        fxCanvas.style.left='0px';
+        options.onTrailEnd?.(completed.token);
+      }
       options.onFeature?.(false);
       if (!chromaSparks.length) releaseFxCanvas();
     }
@@ -3892,8 +3961,22 @@
     function advanceShow(now) {
       const elapsed = (now - scene.start)*scene.speed;
       if (elapsed >= scene.duration || reducedMotion || options.editingLayout || yieldMode !== 'none' ||
-          scene.order.some(id => !getEnt(id) || getEnt(id).outside || getEnt(id).dragging || getEnt(id).stackedOn)) {
+          scene.order.some(id => !getEnt(id) || (getEnt(id).outside && !scene.recall) || getEnt(id).dragging || getEnt(id).stackedOn)) {
         endShow();
+        return;
+      }
+      if(scene.wide){
+        const state=trail.frame(scene,elapsed);
+        for(const part of state.actors){
+          const actor=getEnt(part.id);
+          if(actor.outside)continue;
+          if(actor.showPose===part.pose && actor.showDir===part.face && (isMiniEnt(actor)||actor.overrideUntil>now))continue;
+          actor.showPose=part.pose;
+          actor.showDir=part.face;
+          if(isMiniEnt(actor))continue;
+          startClip(actor,part.pose,scene.duration-elapsed+TICK,{face:part.face<0?'left':'right'});
+          actor.showClip=actor.overrideUntil;
+        }
         return;
       }
       let next = scene.index;
@@ -3913,6 +3996,46 @@
         startClip(actor, beat[i + 1], duration, { face, mirror: face === 'left', param: 1 });
         actor.showClip = actor.overrideUntil;
       }
+    }
+
+    function beginTrail(info){
+      if(disposed||reducedMotion||options.editingLayout||yieldMode!=='none'||travelling)return false;
+      const now=nowMs();
+      const present=allActiveEnts();
+      if(present.length<2||present.some(a=>a.dragging))return false;
+      if(info.auto && (scene||hasJobs()||stackPlan||towerTransfer||dozing||cyclePhase!=='roam'||
+          now<duetUntil||present.some(a=>a.stackedOn||a.leap||a.ballisticActive||roamIdle(a)!=='auto')))return false;
+      cancelStack();
+      endShow();
+      markActivity();
+      routes.clear();
+      towerTransfer=null;
+      cueSerial++;
+      duetSerial++;
+      for(const actor of present){
+        resetActorTransient(actor);
+        actor.stackedOn=null;
+        actor.y=actor.previewUntil=actor.symUntil=actor.extraUntil=actor.snackUntil=0;
+      }
+      personalSpace(now,null,true);
+      const plan=trail.plan({...info,actors:present.map(a=>({id:a.id,x:getEntWorldCx(a)}))});
+      if(!plan)return false;
+      scene={...plan,start:now,speed:1,token:info.token};
+      duetUntil=now+plan.duration;
+      nextShow=duetUntil+rand(16000,26000);
+      chromaSparks.length=0;
+      releaseFxCanvas();
+      recordInteraction('trail',info.key,now);
+      options.onFeature?.(true);
+      advanceShow(now);
+      renderAllFrames(now);
+      syncMotionRaf();
+      return true;
+    }
+    function recallTrail(){
+      if(!scene?.wide)return;
+      trail.recall(scene,nowMs()-scene.start);
+      duetUntil=scene.start+scene.duration;
     }
 
     function beginShow(key, now, pair) {
@@ -4531,6 +4654,11 @@
         ent.vy = vy;
 
         if (!bopts.noSnap && vy >= 0 && trySnapOntoTower(ent, now)) return;
+        if(freeRoam){
+          const incoming=getEntWorldCx(ent);
+          personalSpace(now);
+          if((getEntWorldCx(ent)-incoming)*vx<-.02)vx*=-.4;
+        }
 
         if (!freeRoam && !mini && !bopts.reboundNoBump) {
           for (const other of activeMainActors()) {
@@ -4706,6 +4834,7 @@
       let lastSparkDragAt = 0;
       let moved = false;
       let grip;
+      let editorSeat=null;
       let petTimer = 0;
       let petTriggered = false;
 
@@ -4729,9 +4858,23 @@
           lastMoveT = now;
         }
 
-        const nextY = clamp(startY + dyTotal, -cachedLift, 0);
+        let nextY = clamp(startY + dyTotal, -cachedLift, 0);
+        let nextCenter=startX+dxTotal+(mini?0:48);
+        if(cyclePhase==='edit'){
+          const held=getTowerMembers(ent.id);
+          const heads=allActiveEnts().filter(a=>!held.includes(a.id)&&!findDirectRider(a.id))
+            .map(a=>({id:a.id,x:getEntWorldCx(a),y:computeWorldFootY(a)-mountStepH(a.id)}))
+            .filter(h=>h.y>=-cachedLift);
+          editorSeat=bodies.magnet({x:nextCenter,y:nextY},heads,1,editorSeat?.id);
+          domNode.toggleAttribute('data-snap',!!editorSeat);
+          if(editorSeat){
+            nextCenter=editorSeat.x;
+            nextY=editorSeat.y;
+            ent.rot=0;
+          }
+        }
         if (mini) {
-          const clampedCx = clamp(startX + dxTotal, cachedA, cachedB);
+          const clampedCx = clamp(nextCenter, cachedA, cachedB);
           const nextPx = max(2, clampedCx - 32);
           ent.px = nextPx;
           ent.lastX = round(nextPx);
@@ -4741,7 +4884,7 @@
           applyMiniTransform(ent, tx, ty, '39', ent.rot);
         } else {
           const rightReserve = popoverRightWidth > 0 ? min(cachedA - 150, popoverRightWidth + 16) : 0;
-          ent.x = max(4, min(max(24, cachedA - 88 - rightReserve), startX + dxTotal));
+          ent.x = max(4, min(max(24, cachedA - 88 - rightReserve), nextCenter-48));
           ent.y = nextY;
           applyActorTransform(ent, now);
           if (ent.kind === 'cat' && !reducedMotion && options.presentation?.cat?.effect !== false && rainbowActive(now)) {
@@ -4843,7 +4986,7 @@
         downY = evt.clientY;
         if(options.lift && cyclePhase!=='edit'){
           const r=domNode.getBoundingClientRect();
-          grip={dx:downX-r.left-r.width/2,dy:r.bottom-downY-3,mini};
+          grip={dx:downX-r.left-r.width/2,dy:r.bottom-downY-(mini?10:3),mini};
         }else grip=null;
         startY = ent.stackedOn ? computeWorldFootY(ent) : ent.y || 0;
         lastMoveX = evt.clientX;
@@ -4883,17 +5026,16 @@
             clearTimeout(petTimer);
             lastMoveT=0;
             activePointer=null;
-            cancelStack();
-            endShow();
+            cancelStack(true);
+            if(scene?.wide)recallTrail();
+            else endShow();
             if(cyclePhase==='return')startRoam(nowMs());
             detachWithGravitySettle(ent.id);
             resetActorTransient(ent);
             ent.y=ent.extraUntil=ent.previewUntil=ent.symUntil=ent.snackUntil=0;
             ent.outside={action:'dangle',dir:0};
             domNode.dataset.outside='1';
-            const near=allActiveEnts().filter(e=>!findDirectRider(e.id)&&!isWorking(e))
-              .map(e=>[getEntWorldCx(e),computeWorldFootY(e)-mountStepH(e.id)]);
-            options.lift(ent.id,grip,near);
+            options.lift(ent.id,grip,localBodies());
             noticeFriend(ent,false);
             renderAllFrames();
             return;
@@ -4932,6 +5074,8 @@
         lastMoveT = 0;
 
         if (moved) {
+          domNode.removeAttribute('data-snap');
+          editorSeat=null;
           ent.dragging = false;
           syncMascotDragRootAttr();
           const pNow = nowMs();
@@ -4979,6 +5123,8 @@
 
       const cancelDragOnBlur = () => {
         if (lastMoveT === 0 && !ent.dragging) return;
+        domNode.removeAttribute('data-snap');
+        editorSeat=null;
         clearTimeout(petTimer);
         lastMoveT = 0;
         if (moved || ent.dragging) {
@@ -5206,6 +5352,7 @@
             }
             syncTower(root, now);
           }
+          if(freeRoam)personalSpace(now);
           stepAndPaintChromaFx(true);
         }
       }
@@ -5311,7 +5458,6 @@
       towerTransfer = null;
       const actorsAtHome = allActiveEnts();
       const links = homeLinks(actorsAtHome);
-      groundOverlaps.clear();
       for (const ent of actorsAtHome) {
         resetActorTransient(ent);
         ent.stackedOn = links.get(ent.id) ?? null;
@@ -5517,47 +5663,68 @@
       return airborne;
     }
 
-    function letGroundedPartnersClear(entities, width, now, reserved) {
-      const clearance = ent => isWorking(ent) && width >= 260 ? 42 : entHalfW(ent);
-      const grounded = entities.filter((ent) => !ent.stackedOn && !ent.dragging && !ent.ballisticActive
-        && !ent.leap && (ent.y || 0) >= -2);
-      const current = new Map();
-      let yielding = false;
-      for (const [index, actor] of grounded.entries()) {
-        for (const other of grounded.slice(index + 1)) {
-          const sameSize = isMiniEnt(actor) === isMiniEnt(other);
-          const overlap = sameSize ? clearance(actor) + clearance(other) - 4 : 22;
-          if (abs(getEntWorldCx(actor) - getEntWorldCx(other)) >= overlap) continue;
-          const pair = `${actor.id}:${other.id}`;
-          const since = groundOverlaps.get(pair) ?? now;
-          current.set(pair, since);
-          if (yielding || now - since < 260 || routes.get(actor.id)?.escape || routes.get(other.id)?.escape) continue;
-          const candidates = sameSize ? [actor, other] : [isMiniEnt(actor) ? actor : other];
-          let best;
-          for (const ent of candidates) {
-            if (isWorking(ent) || roamIdle(ent) === 'still' || reserved.has(ent.id) || ent.act || ent.snackUntil > now) continue;
-            const from = getEntWorldCx(ent);
-            const [left, right] = horizontalLimits(ent);
-            const occupied = grounded.filter((blocker) => blocker !== ent).map((blocker) => ({
-              x: routes.get(blocker.id)?.escape ? routes.get(blocker.id).target * width : getEntWorldCx(blocker),
-              gap: clearance(ent) + clearance(blocker) + 6,
-            }));
-            const exits = occupied.flatMap(({ x, gap }) => [x - gap, x + gap]);
-            for (const dest of exits) {
-              if (dest < left || dest > right || occupied.some(({ x, gap }) => abs(x - dest) < gap)) continue;
-              if (options.avoidObstacle && options.obstacle
-                && options.avoidObstacle(dest, isMiniEnt(ent) ? 16 : 26, -obstacleHeight(ent), 0, left, right) !== dest) continue;
-              const distance = abs(dest - from);
-              if (!best || distance < best.distance) best = { ent, dest, distance };
-            }
-          }
-          if (!best) continue;
-          beginWalkRoute(best.ent, now, width, best.dest, rand(66, 82), true);
-          recordInteraction('roamUncover', best.ent.id, now);
-          yielding = true;
+    // Track physical centres across animation frames. A tower is one tall
+    // body. Its passengers and the jumper aiming for its top are intentional
+    // contacts. Ordinary jumps clear a neighbour only once the feet are high.
+    let lastCollision=null;
+    function personalSpace(now,lockedId=null,silent=false) {
+      if (!freeRoam || !cyclePhase || scene || options.editingLayout || cyclePhase==='edit')return;
+      const list=[];
+      for(const ent of allActiveEnts()){
+        if(ent.dragging||ent.stackedOn||ent.leap?.holder||ent.leap?.transfer){
+          ent.contactX=null;
+          continue;
         }
+        const [lo,hi]=horizontalLimits(ent);
+        const x=getEntWorldCx(ent),y=ent.y||0;
+        const grounded=y>=-3 && !ent.leap && !ent.ballisticActive;
+        const prev=grounded && cyclePhase!=='return' && isFin(ent.contactX)?ent.contactX:x;
+        const top=getStackTop(ent.id);
+        const height=bodies.height(top.id)+y-computeWorldFootY(top);
+        const busy=isWorking(ent);
+        list.push({id:ent.id,ent,x,y,lo,hi,prev,height,busy,grounded,
+          fixed:busy||ent.id===lockedId||roamIdle(ent)==='still',
+          mass:top!==ent?3:ent.kind==='clawd'?1.25:isMiniEnt(ent) ? .55 : 1});
       }
-      groundOverlaps = current;
+      const hits=bodies.resolve(list);
+      for(const b of list){
+        if(abs(getEntWorldCx(b.ent)-b.x)>.001){
+          setEntWorldCx(b.ent,b.x);
+          syncTower(b.ent,now);
+        }
+        b.ent.contactX=b.grounded&&cyclePhase==='roam'?b.x:null;
+      }
+      if(silent||travelling||reducedMotion||stackPlan||towerTransfer||cyclePhase!=='roam'||dozing)return;
+      for(const [a,b] of hits) {
+        const left=a.ent,right=b.ent;
+        const moving=routes.has(a.id)||routes.has(b.id)||!a.grounded||!b.grounded||
+          left.overridePose==='walk'||right.overridePose==='walk';
+        if(!moving||!canTriggerPair('contact:'+a.id+':'+b.id,now,1300))continue;
+        const quick=(!a.grounded||!b.grounded||routes.has(a.id)&&routes.has(b.id));
+        const kind=a.busy||b.busy?'yield':quick?'bump':random()<.5?'greet':'nudge';
+        const speed=quick?100:kind==='greet'?41:58;
+        for(const [part,dir] of [[a,-1],[b,1]]){
+          const actor=part.ent;
+          if(part.fixed||!part.grounded||findDirectRider(part.id))continue;
+          routes.delete(part.id);
+          const [lo,hi]=walkingLane(actor,readStageWidth());
+          const to=clamp(part.x+dir*(quick?18:kind==='greet'?6:12),lo,hi);
+          if(abs(to-part.x)>2){
+            beginWalkRoute(actor,now,readStageWidth(),to,speed);
+            routes.get(part.id).recoil=true;
+          }
+          if(isMiniEnt(actor))actor.bumpUntilTick=tickIdx+4;
+          else if(!(actor.extraUntil>now||actor.snackUntil>now)){
+            const pose=kind==='yield'?'peek':kind==='greet'?'wave':kind==='nudge'?'tilt':'wow';
+            startClip(actor,pose,rand(660,1060),{face:dir<0?'right':'left',sym:quick?'bang':null});
+            if(quick)playSeq(actor,bumpSeq(pose));
+          }
+        }
+        lastCollision={kind,pair:[a.id,b.id],at:now};
+        recordInteraction('contact-'+kind,a.id+'+'+b.id,now);
+        nextRoam=max(nextRoam,now+1250);
+        nextWalk=max(nextWalk,now+1700);
+      }
     }
 
     function followWalkRoutes(now, width, escapeOnly = false) {
@@ -5569,7 +5736,7 @@
         if (route.pauseUntil) {
           delete route.pauseUntil;
           faceWalk(ent, now, route.target * width, route.speed);
-        } else if (!isMiniEnt(ent) && !(ent.overrideUntil > now)) {
+        } else if (!route.recoil && !isMiniEnt(ent) && !(ent.overrideUntil > now)) {
           faceWalk(ent, now, route.target * width, route.speed);
         }
         const cx = getEntWorldCx(ent);
@@ -5706,6 +5873,22 @@
 
     function startRoamWalk(ent, now, width) {
       const from = getEntWorldCx(ent);
+      // Approach an actual companion sometimes. Other walks keep their
+      // normal destination and do not depend on an encounter timer.
+      if(!findDirectRider(ent.id)&&roamIdle(ent)==='auto'&&random()<.35){
+        const other=allActiveEnts().filter(a=>a!==ent && !a.leap && !a.ballisticActive &&
+          !a.dragging && !a.stackedOn && !findDirectRider(a.id) && !routes.has(a.id))
+          .sort((a,b)=>abs(getEntWorldCx(a)-from)-abs(getEntWorldCx(b)-from))[0];
+        if(other){
+          const target=getEntWorldCx(other),distance=abs(target-from);
+          if(distance<195 && distance>entHalfW(ent)+entHalfW(other)+4){
+            beginWalkRoute(ent,now,width,target,rand(44,68));
+            if(!isWorking(other)&&roamIdle(other)==='auto'&&!(other.overrideUntil>now||other.extraUntil>now)
+                &&random()<.48)beginWalkRoute(other,now,width,from,rand(38,60));
+            return;
+          }
+        }
+      }
       const [low, high] = walkingLane(ent,width);
       const distance = rand(65, 230);
       const dir = min(from-low,high-from)<50 ? (from-low > high-from ? -1 : 1) : random() < .5 ? -1 : 1;
@@ -5728,7 +5911,8 @@
     function finishRoamPerch(entities, now) {
       if (towerTransfer || entities.some((ent) => ent.leap?.towerFlight)) return false;
       const top = entities.find((ent) => ent.stackedOn && ent.perchUntil > 0 && ent.perchUntil <= now
-        && canRoamMove(ent) && !findDirectRider(ent.id) && !getTowerRoot(ent.id)?.ballisticActive);
+        && (canRoamMove(ent)||ent.manualDrop) && !findDirectRider(ent.id) && !getTowerRoot(ent.id)?.ballisticActive);
+      if(top)top.manualDrop=false;
       return top ? leaveTower(top, now) : false;
     }
 
@@ -5875,10 +6059,14 @@
         if (!motionOnly) advanceStack(now);
         return;
       }
+      // Preserve the live tower target while a visitor is being held.
+      if(cast().some(ent=>ent.outside?.action==='dangle')){
+        if(sampleMotion)followWalkRoutes(now,readStageWidth(),true);
+        return;
+      }
       if (cyclePhase === 'edit' || entities.some((ent) => ent.dragging)) return;
       const width = readStageWidth();
       const reserved = reservedForJump(entities);
-      if (!motionOnly && (cyclePhase === 'rest' || cyclePhase === 'roam')) letGroundedPartnersClear(entities, width, now, reserved);
       if (sampleMotion && (cyclePhase === 'rest' || manualDoze)) followWalkRoutes(now, width, true);
       if (manualDoze) return;
       if (cyclePhase === 'rest') {
@@ -6406,10 +6594,12 @@
 
     // Full towers have one base and two separate landings. Release the top
     // first, then the middle, so nobody remains balanced on a missing holder.
-    function cancelStack() {
+    function cancelStack(keepStanding=false) {
       if (!stackPlan) return;
+      const stable=stackPlan.step===3;
       stackPlan = null;
       options.onFeature?.(false);
+      if(keepStanding&&stable)return;
       for (const actor of activeMainActors()) {
         if (actor.dragging) continue;
         if (actor.stackedOn || actor.leap?.towerFlight) {
@@ -6634,7 +6824,10 @@
           // not dislodge a rider in a tower the user explicitly requested.
           if (Object.keys(jobs).some(id => !working[id])) {
             cancelStack();
-            if(scene?.order.some(id=>jobs[id] && !working[id])) endShow();
+            if(scene?.order.some(id=>jobs[id] && !working[id])){
+              if(scene.wide)recallTrail();
+              else endShow();
+            }
             duetSerial++;
             cueSerial++;
           }
@@ -6670,8 +6863,7 @@
                 actor.extraUntil = actor.symUntil = actor.previewUntil = 0;
                 if (!actor.dragging) {
                   resetActorTransient(actor);
-                  actor.stackedOn = null;
-                  actor.y = 0;
+                  if(!actor.stackedOn)actor.y=0;
                 }
               }
             } else if (working[id] && !['error','stopped','done'].includes(working[id])) {
@@ -6842,7 +7034,7 @@
         playPreview(ent, nowMs());
         renderAllFrames();
       },
-      outside({id,action,dir=0,cx,dy,restore}){
+      outside({id,action,dir=0,cx,dy,restore,snap=false,seat,landed}){
         const ent=getEnt(id);
         if(restore&&ent){
           detachWithGravitySettle(id);
@@ -6852,29 +7044,66 @@
           ent.el.dataset.outside='1';
         }
         if(!ent?.outside)return;
+        if(action==='brush'){
+          if(reducedMotion||scene||stackPlan||travelling||cyclePhase!=='roam')return;
+          const now=nowMs();
+          for(const peer of allActiveEnts()){
+            const from=getEntWorldCx(peer);
+            if(isWorking(peer)||roamIdle(peer)!=='auto'||peer.leap||peer.dragging||peer.stackedOn||
+               findDirectRider(peer.id)||peer.ballisticActive||peer.extraUntil>now||
+               abs(dy)>min(18,bodies.height(peer.id))||abs(from-cx)>entHalfW(ent)+entHalfW(peer)||
+               !canTriggerPair('brush:'+peer.id,now,560))continue;
+            const [lo,hi]=walkingLane(peer,readStageWidth());
+            const target=clamp(from+(from>=cx?24:-24),lo,hi);
+            if(abs(target-from)>3)beginWalkRoute(peer,now,readStageWidth(),target,87,true);
+            if(isMiniEnt(peer))peer.bumpUntilTick=tickIdx+4;
+            else startClip(peer,'wow',700,{face:from<cx?'right':'left',sym:'bang'});
+            lastCollision={kind:'brush',pair:[id,peer.id],at:now};
+            nextRoam=max(nextRoam,now+1050);
+          }
+          syncMotionRaf();
+          return;
+        }
         if(action==='dock'){
           delete ent.el.dataset.outside;
           ent.outside=null;
+          ent.contactX=null;
           resetActorTransient(ent);
           ent.y=0;
+          const now=nowMs();
+          markActivity();
+          if(seat&&seat!==id&&localBodies().some(b=>b.id===seat&&b.ready)){
+            routes.delete(getTowerRoot(seat).id);
+            if(mountOntoStack(id,seat)){
+              const holdUntil=now+rand(12000,19000);
+              nextWalk=nextRoam=holdUntil;
+              quietUntil=max(quietUntil,holdUntil);
+              const root=getTowerRoot(id);
+              for(const member of getTowerMembers(root.id))getEnt(member).perchUntil=0;
+              recordInteraction('manualStack',id+'->'+seat,now);
+              syncMotionRaf();
+              return;
+            }
+          }
           if(isFin(cx)){
             setEntWorldCx(ent,cx);
-            ent.y=dy || 0;
-            if(isWorking(ent)||!trySnapOntoTower(ent))ent.y=0;
+            ent.y=0;
           }
           if(travelling)walkOrder=allActiveEnts().sort((a,b)=>getEntWorldCx(a)-getEntWorldCx(b));
           else if(!scene && !stackPlan)enforceGroundSeparation(ent.id,true);
           if(!isMiniEnt(ent)&&!ent.stackedOn&&!isWorking(ent)&&!reducedMotion)startClip(ent,'happy',750);
-          markActivity();
+          if(landed&&!isMiniEnt(ent)&&!reducedMotion&&!isWorking(ent))playSeq(ent,landingSteps(1));
           noticeFriend(ent,true);
           nextWalk=max(nextWalk,nowMs()+2100);
         }else{
-          ent.outside={action,dir};
+          ent.outside={action,dir,snap};
           if(action==='dangle')resetActorTransient(ent);
         }
         renderAllFrames();
       },
       encounter:nearby,
+      beginTrail,recallTrail,
+      stopTrail(){if(scene?.wide)endShow();},
       teamCue(action) {
         if (disposed || options.editingLayout || reducedMotion) return;
         if (action==='shuffleShow') {
@@ -6899,6 +7128,22 @@
         playTeam(action);
       },
       stackTrio: () => stackTrio(nowMs()),
+      stepDown(){
+        if(reducedMotion||travelling||options.editingLayout||!listAllTowers().length)return false;
+        endShow();
+        cancelStack(true);
+        markActivity();
+        routes.clear();
+        towerTransfer=null;
+        const now=nowMs();
+        for(const actor of allActiveEnts())if(actor.stackedOn){
+          actor.perchUntil=now;
+          actor.manualDrop=true;
+        }
+        nextRoam=nextWalk=now+5000;
+        quietUntil=now+5200;
+        return true;
+      },
       performCharacter(id, action) {
         endShow();
         cancelStack();
@@ -7018,6 +7263,29 @@
           crabRide: () => { markActivity(); miniPileEnabled = true; roster.minis = true; mascotSpec = encodeMascotSpec(roster); resetHomePositions(false); runCrabRide(true); },
           bump: () => {
             markActivity();
+            if(freeRoam){
+              if(reducedMotion||travelling||options.editingLayout)return;
+              const line=allActiveEnts().filter(a=>!a.dragging).sort((a,b)=>getEntWorldCx(a)-getEntWorldCx(b));
+              if(line.length<2)return;
+              towerTransfer=null;
+              routes.clear();
+              for(const a of line){
+                resetActorTransient(a);
+                a.stackedOn=null;
+                a.y=a.extraUntil=a.previewUntil=a.snackUntil=0;
+                a.contactX=null;
+              }
+              personalSpace(now,null,true);
+              const target=(getEntWorldCx(line[0])+getEntWorldCx(line.at(-1)))/2;
+              for(const actor of line){
+                if(isWorking(actor)||roamIdle(actor)==='still')continue;
+                const far=getEntWorldCx(actor)<target?target+20:target-20;
+                beginWalkRoute(actor,now,readStageWidth(),far,rand(65,93));
+              }
+              breatheUntil(now+2800,1300);
+              syncMotionRaf();
+              return;
+            }
             const mains = activeMainActors();
             const c = actors.clawd || mains[0];
             const k = (actors.cat && actors.cat !== c ? actors.cat : mains.find((a) => a !== c)) || null;
@@ -7196,7 +7464,9 @@
             domTransformSkips: perfStats.domTransformSkips,
           },
           lastInteraction: { ...lastInteraction },
-          scene: scene && { key:scene.key,beat:scene.index,order:[...scene.order],speed:scene.speed,offsets:scene.offsets },
+          collision:lastCollision,
+          scene: scene && { key:scene.key,beat:scene.index,order:[...scene.order],speed:scene.speed,offsets:scene.offsets,
+            phase:scene.phase,width:scene.width,offset:scene.offset,duration:scene.duration },
           jobs:{...working},
           outside:cast().filter(e=>e.outside).map(e=>e.id),
           stackStep:stackPlan?.step ?? null,
@@ -7268,6 +7538,7 @@
       },
       syncPowerState: syncPwr,
       dispose() {
+        if(scene?.wide)endShow();
         disposed = true;
         rim.on = false;
         rim.s = 0;

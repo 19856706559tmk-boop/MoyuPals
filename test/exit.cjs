@@ -12,11 +12,12 @@ if (!process.versions.electron) {
   const root=fs.realpathSync(os.tmpdir());
   const dir=fs.mkdtempSync(path.join(root,'moyupals-exit-'));
   try {
-    for (const action of ['all','last','normal','drag']) {
+    for (const action of ['all','last','normal','drag','tower','wide','second','auto']) {
       const child=spawnSync(exe,[__filename,action],{windowsHide:true,timeout:23000,encoding:'utf8',
         env:{...process.env,MOYU_TEST_DIR:dir}});
       assert.ifError(child.error);
-      assert.equal(child.status,['normal','drag'].includes(action)?0:42,child.stderr||child.stdout);
+      assert.equal(child.status,['all','last'].includes(action)?42:0,child.stderr||child.stdout);
+      if(child.stdout.trim())console.log(child.stdout.trim());
       console.log('PASS',action,child.status);
     }
   } finally {
@@ -37,15 +38,33 @@ if (!process.versions.electron) {
   winApi.watchMenuMouseDown=()=>()=>{};
   winApi.ledges=()=>[];
   const available={kind:'openai',handle:1n,foreground:true,mode:'chatgpt',anchor:{x:120,y:550,width:800,height:80}};
+  let busy=true;
   require('../desktop/stations.cjs').stations=()=>({
-    read:()=>({count:1,status:new Map([['openai',{mode:'chatgpt',busy:true}]]),visible:[available]}),
+    read:()=>({count:1,status:new Map([['openai',{mode:'chatgpt',busy}]]),visible:[available]}),
     close:()=>delay(80),
   });
   app.on('browser-window-created',(_,win)=>win.setOpacity(.01));
   const mode=process.argv[2];
+  let clockOffset=0;
+  if(mode==='auto'){
+    const wall=Date.now;
+    Date.now=()=>wall()+clockOffset;
+    Math.random=()=>.2;
+    busy=false;
+  }
+  if(mode==='second')app.whenReady().then(()=>{
+    const {screen}=require('electron');
+    const second=screen.getAllDisplays().find(d=>d.id!==screen.getPrimaryDisplay().id);
+    if(!second){app.exit(0);return;}
+    const area=screen.dipToScreenRect(null,second.workArea);
+    available.anchor={x:area.x+area.width/2-400,y:area.y+area.height*.75,width:800,height:72};
+  });
   let pointer={x:340,y:340},held=true;
   const drawn=new Map();
-  if(mode==='drag'){
+  let box;
+  if(mode==='drag'||mode==='tower'){
+    const move=winApi.moveStage;
+    winApi.moveStage=(handle,rect)=>{box=rect;return move(handle,rect);};
     require('electron').Menu.prototype.popup=function(options){
       global.testPopup=this;
       options.callback();
@@ -60,6 +79,7 @@ if (!process.versions.electron) {
       drawn.set(sprite,info);
       return {
         paint(frame,scale,x,y){
+          info.green=frame.data.some((v,i,d)=>i%4===0&&v===100&&d[i+1]===255&&d[i+2]===207&&d[i+3]===255);
           Object.assign(info,{scale,x,y,busy:frame.busy,visible:frame.data.some((a,i)=>i%4===3&&a>0)});
           sprite.paint(frame,scale,x,y);
         },
@@ -113,6 +133,126 @@ if (!process.versions.electron) {
       assert.equal(choices.at(-1),'全部退出');
       await pick(choices[0]);
     };
+    if(mode==='auto'){
+      const original=overlay.getBounds();
+      clockOffset=79000;
+      await delay(1220);
+      const start=await run(()=>stage.snapshot().scene);
+      assert.ok(start?.width>600,'automatic departure');
+      busy=true;
+      await delay(760);
+      const after=await run(()=>stage.snapshot());
+      assert.equal(after.jobs.dragon,'busy');
+      assert.ok(!after.scene||after.scene.phase==='return');
+      await delay(2450);
+      assert.equal(await run(()=>stage.snapshot().scene),null);
+      assert.deepEqual(overlay.getBounds(),original);
+      console.log('PASS automatic departure, work recall and restored footprint');
+      app.quit();return;
+    }
+    if(mode==='wide'||mode==='second'){
+      await delay(450);
+      const home=overlay.getBounds();
+      const display=require('electron').screen.getDisplayMatching(home);
+      const original=await run(()=>stage.snapshot().actors.map(a=>a.rect.left));
+      await menu('cat','伙伴互动');
+      await pick('横屏大冒险');
+      await pick('蘑菇障碍赛');
+      const first=await run(()=>stage.snapshot());
+      assert.equal(first.scene?.key,'hurdles');
+      assert.equal(first.jobs.dragon,'busy');
+      assert.ok(Math.abs(overlay.getBounds().width-display.workArea.width)<=2,JSON.stringify(overlay.getBounds()));
+      assert.equal(first.stageWidth,408);
+      assert.ok(Math.abs(first.scene.width-display.workArea.width)<=2);
+      assert.equal(await run(()=>getComputedStyle(document.getElementById('stage')).overflow),'visible');
+      await run(()=>{
+        const original=performance.now.bind(performance);
+        window.testOffset=0;
+        performance.now=()=>original()+window.testOffset;
+      });
+      const seen=[[],[],[]];
+      let hops=0;
+      for(let i=0;i<120;i++){
+        const snap=await run(()=>{
+          window.testOffset+=330;
+          const frame=stage.snapshot();
+          if(!frame.scene)return null;
+          if(!frame.scene.offsets.every(o=>Number.isFinite(o.x)&&Number.isFinite(o.y)))
+            throw Error('Invalid coordinates on the '+frame.scene.phase+' leg');
+          return {coords:frame.actors.map(a=>a.rect.left+48),leap:frame.scene.offsets?.some(p=>p.y<-27)};
+        });
+        if(!snap)break;
+        snap.coords.forEach((x,j)=>seen[j].push(x));
+        if(snap.leap)hops++;
+        await delay(58);
+      }
+      const left=Math.min(...seen.flat()),right=Math.max(...seen.flat());
+      assert.ok(left<48 && right>display.workArea.width-48,'missed edge '+[left,right,display.workArea.width]);
+      assert.ok(hops>2 && seen.every(xs=>Math.max(...xs)-Math.min(...xs)>display.workArea.width*.6));
+      await delay(260);
+      assert.deepEqual(overlay.getBounds(),home);
+      const after=await run(()=>stage.snapshot());
+      assert.equal(after.scene,null);
+      const final=after.actors.map(a=>a.rect.left);
+      assert.ok(final.every((x,i)=>Math.abs(x-original[i])<3),JSON.stringify({original,final,home,left,right}));
+      assert.equal(await run(()=>document.querySelector('.ag-v2-chroma-fx').width),0);
+      console.log('PASS left/right footprint',left,right,display.workArea.width,'hops',hops);
+      app.quit();return;
+    }
+    if(mode==='tower'){
+      const {support}=require('../shared/bodies.js');
+      const s=box.width/408;
+      const snap=()=>run(()=>stage.snapshot());
+      const start=async(id,target)=>{
+        held=true;
+        const peer=(await snap()).actors.find(a=>a.id===target);
+        const tx=box.x+peer.worldCx*s;
+        const ty=box.y+box.height+(peer.footY-support(target)-box.inset)*s;
+        pointer={x:tx+20*s,y:ty-26*s};
+        await run(id=>{
+          const el=document.querySelector('[data-mascot-id="'+id+'"]');
+          const r=el.getBoundingClientRect();
+          const fire=(type,dx)=>el.dispatchEvent(new PointerEvent(type,
+            {button:0,buttons:1,pointerId:67,clientX:r.left+r.width/2+dx,clientY:r.bottom-15,bubbles:true}));
+          fire('pointerdown',0);fire('pointermove',22);
+          window.finishDrag=()=>fire('pointerup',22);
+        },id);
+        await delay(235);
+        const item=[...drawn.values()].at(-1);
+        assert.ok(item?.green,'lock indicator on '+target);
+        assert.ok(Math.abs(item.x+48*s-tx)<4*s,'magnet pulled towards '+target);
+      };
+      const release=async()=>{
+        held=false;
+        await run(()=>finishDrag());
+        await delay(330);
+      };
+      await start('cat','dragon');
+      await release();
+      assert.deepEqual((await snap()).towers,[['dragon','cat']]);
+      await start('clawd','cat');
+      await release();
+      const full=await snap();
+      assert.deepEqual(full.towers,[['dragon','cat','clawd']]);
+      assert.equal(full.jobs.dragon,'busy');
+      assert.ok(await run(()=>document.querySelector('[data-mascot-id=dragon]').dataset.carryLabel));
+      assert.equal(drawn.size,0);
+      held=true;
+      pointer={x:box.x+box.width+100,y:box.y+98};
+      await run(()=>{
+        const el=document.querySelector('[data-mascot-id=cat]');
+        const r=el.getBoundingClientRect();
+        for(const [type,dx] of [['pointerdown',0],['pointermove',42]])el.dispatchEvent(new PointerEvent(type,
+          {button:0,buttons:1,pointerId:71,clientX:r.left+48+dx,clientY:r.bottom-15,bubbles:true}));
+      });
+      await delay(360);
+      assert.deepEqual((await snap()).towers,[['dragon','clawd']]);
+      held=false;
+      await delay(90);
+      assert.ok(drawn.size===1);
+      console.log('PASS green magnet hint, two manual landings on working pet, gravity after removing middle');
+      app.quit();return;
+    }
     if(mode==='drag'){
       await menu('cat','本次登场');
       await pick('全员登场');

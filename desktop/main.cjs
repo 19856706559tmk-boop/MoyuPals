@@ -11,6 +11,7 @@ const { createWalker } = require('./walk.cjs');
 const { outings } = require('./outings.cjs');
 const rosterFile = path.resolve(__dirname, '..', 'shared', 'roster.js');
 const troupe = require('../shared/troupe.js');
+const trail = require('../shared/trail.js');
 const { localDir } = require('../shared/profile.cjs');
 
 const enabled = new Set(Object.keys(names).filter(name => process.argv.includes('--'+name)));
@@ -25,7 +26,7 @@ const overlayUrl = uiURL('overlay.html');
 const settingsUrl = uiURL('settings.html');
 const allowedFiles = new Set(['overlay.html','stage.css','stage.js','overlay.js','theme.css','theme.js',
   'settings.html','settings.css','settings.js','../../shared/dual-mascot-rig.js','../../shared/troupe.js',
-  '../../shared/activity.js','../../shared/roster.js'].map(uiURL));
+  '../../shared/activity.js','../../shared/roster.js','../../shared/bodies.js','../../shared/trail.js'].map(uiURL));
 const { normalizeBehavior, migrateBehavior, timings, weights, symbolWeights, presets } = require('./behavior.cjs');
 const miniIds = ['cowboy', 'shades', 'wizard'];
 const actorIds = ['clawd', 'cat', 'dragon', 'whale', ...miniIds];
@@ -58,6 +59,8 @@ function allowed(choices, value, fallback) {
 }
 const monitor = stations(enabled,screen,placeOverlay);
 const walker = createWalker();
+const trails=troupe.rotation(Object.keys(trail.titles));
+let wide=null, trailSerial=0, nextTrail=Date.now()+65000+Math.random()*40000;
 const follower = createFollower();
 let walkTimer, overlayHandle, lastBox, displays = [], stageBusy = false;
 let lastStep=0;
@@ -321,7 +324,9 @@ function createOverlay() {
     resizable: false, focusable: false, hasShadow: false, alwaysOnTop:true,
   });
   syncMouseInput();
+  overlay.on('will-resize', event=>event.preventDefault());
   overlay.on('hide', () => {
+    abortTrail();
     field?.clear();
     capturing = false;
     pointerHit = false;
@@ -332,6 +337,7 @@ function createOverlay() {
   keepOffTaskbar(overlay.getNativeWindowHandle());
   overlayHandle=overlay.getNativeWindowHandle().readBigUInt64LE(0);
   field=outings({owner:overlayHandle,displays:()=>displays,stage:()=>lastBox,send,
+    floor:()=>!wide && walker.state().phase==='home' && hostInForeground ? clientSession?.anchor : null,
     prefs:()=>({...pals.prefs,reduce:reducedMotion,still:id=>config.presentation[id]?.idle==='still'}),
     menu:pet=>openCompanionMenu(pet.id,0,0,{freeActors:actorIds.filter(onStage).length},pet),
     release:()=>{
@@ -414,6 +420,7 @@ function openCompanionMenu(id, x, y, context, away=null) {
   }));
   const team = (label, command, enabled = true) => ({ label, enabled, click: () => field.gather(()=>send('team-action', command)) });
   const play=key=>field.gather(()=>pals.signal(key));
+  const bump=team('撞个满怀','bump',count>=2&&!reducedMotion);
   const interactions = [
     { label: '三宠叠罗汉', enabled:fullTrio, random: !context?.fullTower, click: () => arrange('stack') },
     { ...team('落地集合', 'unstack'), random: context?.tower === true },
@@ -425,7 +432,7 @@ function openCompanionMenu(id, x, y, context, away=null) {
   ];
   const chooseInteraction = () => {
     if (count>=2 && Math.random()<.7) { play('shuffleShow'); return; }
-    const usable = interactions.filter((item) => item.enabled !== false && item.random !== false);
+    const usable = [bump,...interactions].filter((item) => item.enabled !== false && item.random !== false);
     const chosen = usable[Math.floor(Math.random() * usable.length)];
     if (!chosen) return;
     chosen.click();
@@ -433,8 +440,14 @@ function openCompanionMenu(id, x, y, context, away=null) {
   const teamMenu = {
     label: '伙伴互动',
     submenu: [
+      ...(wide?[{label:'结束横屏，走回去',click:()=>send('trail',{recall:true})}]:[{
+        label:'横屏大冒险',enabled:count>=2&&!reducedMotion,
+        submenu:[{label:'随机来一场',click:()=>field.gather(()=>startTrail())},
+          ...Object.entries(trail.titles).map(([key,label])=>({label,click:()=>field.gather(()=>startTrail(key))}))],
+      }]),
       {label:'全员一起玩',enabled:count>=2,hint:'当前登场的搭子一起参加，工作提示保留',
         submenu:Object.entries(troupe.groupTitles).map(([key,label])=>({label,click:()=>play(key)}))},
+      bump,
       { label: '双宠小剧场', enabled:canPair, hint:'按住 Shift 单击一只空闲搭子，可邀请最近的伙伴', submenu: Object.entries(troupe.duetTitles).map(([key,label])=>({
         label, click:()=>play(key),
       })) },
@@ -509,7 +522,11 @@ function openCompanionMenu(id, x, y, context, away=null) {
     );
   }
   const habitatMenu = { label: '摆件', submenu: radioRows(habitatChoices, config.habitat, habitat => setConfig({ habitat })) };
-  const guide = (type,value) => field.gather(()=>{ walker.request(type,value); placeOverlay(); });
+  const guide = (type,value) => field.gather(()=>{
+    if(wide)send('trail',{recall:true});
+    walker.request(type,value);
+    placeOverlay();
+  });
   const destinations=field.destinations(walker.state().at,visibleClients);
   const walks = [
     {label:'叫回散开的伙伴',enabled:field.size>0,click:()=>field.gather()},
@@ -588,7 +605,7 @@ function attachClient(client) {
 }
 
 function paintWalk(state) {
-  if (!state.at) return;
+  if (!state.at || wide) return;
   const box = stageAt(state.at,nearest(displays,state.at));
   const changed = !lastBox || ['x','y','width','height'].some(k=>lastBox[k]!==box[k]);
   if (changed && !moveStage(overlayHandle,box)) return;
@@ -596,8 +613,49 @@ function paintWalk(state) {
   lastBox = box;
 }
 
+// Expand only the horizontal strip containing the feet, maintaining the
+// normal stage's local coordinate system and the original monitor DPI.
+function startTrail(key,auto=false) {
+  const state=walker.state();
+  if(wide || reducedMotion || editingLayout || !lastBox || !state.at || !overlay.isVisible() || field.size)return;
+  const area=nearest(displays,state.at);
+  const width=Math.round(area.width/area.scale);
+  const offset=(lastBox.x-area.x)/area.scale;
+  if(width<640 || offset<-1 || offset+stageWidth>width+1)return;
+  const token=++trailSerial;
+  stopWalking();
+  // A non-resizable Electron window also pins its Win32 min/max track
+  // width. Relax that constraint only for this temporary strip.
+  overlay.setResizable(true);
+  if(!moveStage(overlayHandle,{...lastBox,x:area.x,width:area.width})){
+    overlay.setResizable(false);
+    return;
+  }
+  wide={token,started:Date.now(),auto};
+  if(state.walking)placeOverlay();
+  if(!key)key=trails.take();
+  else trails.seen(key);
+  send('trail',{key,auto,token,width,offset,reverse:auto && Math.random()<.4});
+}
+function finishTrail(token,accepted=true){
+  if(!wide || token!==wide.token)return;
+  wide=null;
+  if(lastBox && overlayHandle && !quitting){
+    moveStage(overlayHandle,lastBox);
+    overlay.setResizable(false);
+  }
+  const now=Date.now();
+  nextTrail=now+(accepted ? 185000+Math.random()*115000 : 12000+Math.random()*10000);
+  if(accepted)walker.postpone(now);
+  stageBusy=false;
+}
+function abortTrail(){
+  if(!wide)return;
+  send('trail',{abort:true});
+  finishTrail(wide.token);
+}
 function holdPosition() {
-  return !!(activeMenu || outsideMenu || field?.busy || capturing || editingLayout || settingsWindow || stageBusy);
+  return !!(wide || activeMenu || outsideMenu || field?.busy || capturing || editingLayout || settingsWindow || stageBusy);
 }
 
 function walkFrame() {
@@ -635,11 +693,21 @@ function placeOverlay() {
   if (!displays.length) displays=displaysFor(screen);
   if (!displays.length) return;
   walker.sync({host:selected,displays,available:visible,hold,roam:pals.prefs.roam,reduce:reducedMotion,
-    scenic:pals.prefs.interact?field.scenic:null,warm:field.warm},now);
+    scenic:pals.prefs.interact?field.scenic:null,warm:field.warm,supported:field.supported},now);
   const state = walkTimer && walker.state().walking ? walker.state() : walker.step(now);
   pals.report(status,state.walking,state.direction,state.phase);
   if (!state.at) return;
   paintWalk(state);
+  if(wide){
+    if(reducedMotion || now-wide.started>72000)abortTrail();
+    else if(wide.auto&&(!pals.prefs.roam||!pals.prefs.trails || !config.behavior.weights.theater))send('trail',{recall:true});
+  }else if(!hold && now>=nextTrail && !state.walking && !field.size && !reducedMotion &&
+           overlay.isVisible() && pals.prefs.roam && pals.prefs.trails && config.behavior.weights.theater>0){
+    nextTrail=now+12000;
+    const actors=actorIds.filter(onStage);
+    if(actors.length>=2 && !pals.working() && actors.every(id=>(config.presentation[id]?.idle??'auto')==='auto'))
+      startTrail(undefined,true);
+  }
   const environment=state.phase==='rest' && pals.prefs.interact && state.at.landmark;
   if(environment && environment!==lastLandmark)send('encounter',{type:environment,x:state.at.focus});
   lastLandmark=environment;
@@ -749,13 +817,21 @@ function installIpc() {
     syncMouseInput();
   });
   ipcMain.on('stage-busy', (event,busy) => { if (isSender(event)) stageBusy = busy === true; });
+  ipcMain.on('trail-end',(event,token,accepted)=>{
+    if(isSender(event))finishTrail(token,accepted===true);
+  });
   ipcMain.on('outside-lift',(event,id,grip,near)=>{
     if(!isSender(event)||!actorIds.includes(id)||!onStage(id))return;
     if(!capturing || editingLayout || !lastBox){send('outside-state',{id,action:'dock'});return;}
     field.lift(id,grip);
-    if(Array.isArray(near))field.neighbors(id,near.slice(0,7));
+    if(Array.isArray(near))field.localBodies(near.slice(0,7).filter(
+      b=>actorIds.includes(b?.id)&&Number.isFinite(b.x)&&Number.isFinite(b.y)));
   });
   ipcMain.on('outside-paint',(event,id,frame)=>{if(isSender(event))field.update(id,frame);});
+  ipcMain.on('local-bodies',(event,list)=>{
+    if(isSender(event)&&field.size&&Array.isArray(list))field.localBodies(list.slice(0,7).filter(
+      b=>actorIds.includes(b?.id)&&Number.isFinite(b.x)&&Number.isFinite(b.y)));
+  });
   ipcMain.on('walk-frame', event=>{
     if (walkTimer && isSender(event) && performance.now()-lastStep>5) walkFrame();
   });
@@ -829,7 +905,7 @@ if (!app.requestSingleInstanceLock() || process.argv.includes('--stop')) {
     });
     nativeTheme.on('updated', () => { lastHostTheme = null; syncTheme(true); });
     for (const name of ['display-added','display-removed','display-metrics-changed']) {
-      screen.on(name,()=>{ field?.clear(); displays=[]; lastBox=null; placeOverlay(); });
+      screen.on(name,()=>{ abortTrail(); field?.clear(); displays=[]; lastBox=null; placeOverlay(); });
     }
     await createOverlay();
     pals.power();

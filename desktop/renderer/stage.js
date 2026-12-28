@@ -27,6 +27,20 @@ function createStage(element) {
   // Copy only the pet's small pixel canvas, never any desktop content.
   let buffer,ctx;
   mountOptions.lift=(id,grip,near)=>companion.lift(id,grip,near);
+  mountOptions.localBodies=companion.localBodies;
+  function closeTrail(token,accepted=true){
+    document.documentElement.removeAttribute('data-trail');
+    element.style.left='';
+    companion.trailEnd(token,accepted);
+  }
+  mountOptions.onTrailEnd=closeTrail;
+  companion.onTrail(info=>{
+    if(info.abort){rig?.stopTrail();return;}
+    if(info.recall){rig?.recallTrail();return;}
+    document.documentElement.setAttribute('data-trail','');
+    element.style.left=info.offset+'px';
+    if(!rig?.beginTrail(info))closeTrail(info.token,false);
+  });
   mountOptions.paintPet=(ent,cx,busy)=>{
     const mini=ent.kind==='mini', width=mini?40:96,height=mini?32:84;
     if(!buffer){
@@ -45,6 +59,19 @@ function createStage(element) {
     ctx.drawImage(ent.canvas,0,0,width,height);
     ctx.restore();
     if(ent.actionLayer && !ent.actionLayer.hidden)ctx.drawImage(ent.actionLayer,0,0,width,height);
+    if(ent.outside.snap){
+      // Two small in-facing notches indicate a valid seat on the next pet.
+      for(const side of [-1,1]){
+        for(let k=-2;k<=2;k++){
+          const x=width/2+side*((mini?12:26)+Math.abs(k)*2)-1;
+          const y=height-(mini?15:11)+k*2;
+          ctx.fillStyle='#254368';
+          ctx.fillRect(x-1,y-1,5,4);
+          ctx.fillStyle='#64ffcf';
+          ctx.fillRect(x,y,3,2);
+        }
+      }
+    }
     companion.paintPet(ent.id,{cx,busy,width,height,data:ctx.getImageData(0,0,width,height).data});
   };
   function applyPower() {
@@ -245,6 +272,7 @@ function createStage(element) {
     if (!rig) return;
     if (action === 'togglePhase') rig.togglePhase();
     else if (action === 'rainbow') rig.playRainbow();
+    else if (action === 'unstack' && rig.stepDown()) return;
     else rig.triggerDemo(action);
     if (action === 'campSwitch') mountOptions.camp = rig.getLayoutSnapshot().camp;
     if (action === 'unstack') requestAnimationFrame(positionHabitat);

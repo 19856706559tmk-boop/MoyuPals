@@ -19,6 +19,39 @@ app.whenReady().then(async()=>{
     const root=document.querySelector('#stage');
     const wait=ms=>new Promise(r=>setTimeout(r,ms));
     const results=[];
+    for(const busy of [false,true]){
+      const rig=__agDualMascotRig.mountDualMascotStage(root,{mascot:MoyuTroupe.roster,
+        troupe:MoyuTroupe,activity:MoyuActivity,freeRoam:true,camp:'gpt',positions:{cat:.22,dragon:.49,clawd:.81},
+        stacks:{},presentation:{},keepTowerSilhouettes:true});
+      rig.setHabitatPreview('hidden');
+      if(busy)rig.setState({jobs:{dragon:'read'}});
+      const get=()=>rig.getLayoutSnapshot();
+      const center=get().actors.find(a=>a.id==='dragon').worldCx;
+      rig.triggerDemo('bump');
+      const start=performance.now();
+      let minDistance=Infinity;
+      while(performance.now()-start<2300){
+        const report=get();
+        const [cat,dragon,clawd]=['cat','dragon','clawd'].map(id=>report.actors.find(a=>a.id===id));
+        const delta=Math.min(dragon.worldCx-cat.worldCx,clawd.worldCx-dragon.worldCx);
+        if(delta<45)throw Error('crossed through neighbour '+delta);
+        if(busy && (dragon.worldCx!==center || report.jobs.dragon!=='read'))throw Error('work desk pushed');
+        minDistance=Math.min(minDistance,delta);
+        await wait(18);
+      }
+      if(!get().collision || busy&&get().collision.kind!=='yield' || minDistance>(busy?68:52))
+        throw Error('missing collision '+JSON.stringify({busy,minDistance,contact:get().collision}));
+      if(!busy){
+        rig.stackOnto('cat','clawd');
+        rig.stackOnto('dragon','cat');
+        if(get().towers[0]?.length!==3||!rig.stepDown())throw Error('missing three-high manual tower');
+        await wait(200);
+        if(!get().actors.some(a=>a.leap))throw Error('expected gravity dismount');
+        await wait(2400);
+        if(get().towers.length || get().actors.some(a=>a.footY))throw Error('failed to land');
+      }
+      rig.dispose();
+    }
     for(const [mascot,ids] of [['quad-minis',['cowboy','shades','wizard']],['quad',[]],['r:+m',['shades','wizard']]]){
       const rig=__agDualMascotRig.mountDualMascotStage(root,{mascot,miniCrabIds:ids,
         troupe:MoyuTroupe,activity:MoyuActivity,freeRoam:true,camp:'gpt',positions:{},stacks:{},presentation:{},
@@ -75,6 +108,6 @@ app.whenReady().then(async()=>{
   }).toString()+')()');
   assert.equal(results.length,18);
   assert.deepEqual(errors,[]);
-  console.log('PASS 18 performances, seven, four and two minis. Automatic six while one works. Cursor play and work interruption.');
+  console.log('PASS three-pet contacts and fixed work desk, 18 performances, automatic six while one works, cursor play, work interruption.');
   app.exit(0);
 }).catch(error=>{console.error(error);app.exit(1);});
