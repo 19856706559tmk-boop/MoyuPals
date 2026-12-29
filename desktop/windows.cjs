@@ -6,6 +6,47 @@ const user32 = koffi.load('user32.dll');
 const gdi32 = koffi.load('gdi32.dll');
 const kernel32 = koffi.load('kernel32.dll');
 const dwm = koffi.load('dwmapi.dll');
+const flushDesktop = dwm.func('long __stdcall DwmFlush()');
+
+// A single one-shot clock for all detached sprites. DwmFlush waits off the
+// UI thread and follows the compositor even when the overlay is on another
+// display. Ordinary walks and idle poses still use their low-rate timers.
+function frameClock(tick,wait=done=>flushDesktop.async(done)) {
+  let timer, armed=false, pending=false;
+  function cancel() {
+    clearTimeout(timer);
+    timer=null;
+    armed=false;
+  }
+  function wake() {
+    cancel();
+    tick();
+  }
+  function after(ms) {
+    cancel();
+    timer=setTimeout(wake,ms);
+  }
+  function frame() {
+    if(armed)return;
+    // A sleeping display or a remote session may stop returning frames.
+    // Keep at most one wait outstanding, even after the watchdog fires.
+    after(pending?8:22);
+    armed=true;
+    if(pending)return;
+    pending=true;
+    const start=performance.now();
+    function done(error,status) {
+      pending=false;
+      if(!armed)return;
+      // Some sessions acknowledge immediately without waiting for a refresh.
+      if(error || status!==0 || performance.now()-start<1)after(8);
+      else wake();
+    }
+    try{wait(done);}catch(error){done(error);}
+  }
+  return {frame,after,cancel};
+}
+
 const RECT = koffi.struct('PrismRect', { left: 'long', top: 'long', right: 'long', bottom: 'long' });
 const POINT = koffi.struct('PrismPoint', { x: 'long', y: 'long' });
 const RawInputDevice = koffi.struct('PrismRawInputDevice', { usagePage: 'uint16_t', usage: 'uint16_t', flags: 'uint32_t', target: 'uintptr_t' });
@@ -238,6 +279,6 @@ function watchMenuMouseDown(window, onPress) {
   };
 }
 
-module.exports = { clientTheme, clientFrame, clientWindows, identifyClient, isClientWindowOpen, moveStage, hasAdapter, pointer, pressed, ledges,
+module.exports = { clientTheme, clientFrame, clientWindows, identifyClient, isClientWindowOpen, moveStage, hasAdapter, pointer, pressed, ledges, frameClock,
   isClientVisible, watchClientWindow, keepOffTaskbar, watchMenuMouseDown,
   isForeground: client => !!client && getForegroundWindow() === client.handle };

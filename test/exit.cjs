@@ -12,7 +12,7 @@ if (!process.versions.electron) {
   const root=fs.realpathSync(os.tmpdir());
   const dir=fs.mkdtempSync(path.join(root,'moyupals-exit-'));
   try {
-    for (const action of ['all','last','normal','drag','tower','wide','second','auto']) {
+    for (const action of ['all','last','normal','drag','tower','fall','wide','second','auto']) {
       const child=spawnSync(exe,[__filename,action],{windowsHide:true,timeout:23000,encoding:'utf8',
         env:{...process.env,MOYU_TEST_DIR:dir}});
       assert.ifError(child.error);
@@ -62,7 +62,7 @@ if (!process.versions.electron) {
   let pointer={x:340,y:340},held=true;
   const drawn=new Map();
   let box;
-  if(mode==='drag'||mode==='tower'){
+  if(mode==='drag'||mode==='tower'||mode==='fall'){
     const move=winApi.moveStage;
     winApi.moveStage=(handle,rect)=>{box=rect;return move(handle,rect);};
     require('electron').Menu.prototype.popup=function(options){
@@ -75,15 +75,20 @@ if (!process.versions.electron) {
     const create=surfaces.createSprite;
     surfaces.createSprite=(owner,receive)=>{
       const sprite=create(owner,receive);
-      const info={receive};
+      const info={receive,steps:[]};
       drawn.set(sprite,info);
       return {
         paint(frame,scale,x,y){
           info.green=frame.data.some((v,i,d)=>i%4===0&&v===100&&d[i+1]===255&&d[i+2]===207&&d[i+3]===255);
           Object.assign(info,{scale,x,y,busy:frame.busy,visible:frame.data.some((a,i)=>i%4===3&&a>0)});
+          if(mode==='fall')frame.data.fill(0); // Keep the timed surface click-through.
           sprite.paint(frame,scale,x,y);
         },
-        move(x,y){Object.assign(info,{x,y});sprite.move(x,y);},
+        move(x,y){
+          Object.assign(info,{x,y});
+          sprite.move(x,y);
+          if(mode==='fall')info.steps.push({t:performance.now(),y});
+        },
         close(){drawn.delete(sprite);sprite.close();}
       };
     };
@@ -197,6 +202,49 @@ if (!process.versions.electron) {
       assert.ok(final.every((x,i)=>Math.abs(x-original[i])<3),JSON.stringify({original,final,home,left,right}));
       assert.equal(await run(()=>document.querySelector('.ag-v2-chroma-fx').width),0);
       console.log('PASS left/right footprint',left,right,display.workArea.width,'hops',hops);
+      app.quit();return;
+    }
+    if(mode==='fall'){
+      const screens=require('../desktop/layout.cjs').displaysFor(require('electron').screen);
+      const stats=[];
+      for(const [i,area] of screens.slice(0,2).entries()){
+        const s=area.scale;
+        const target=Math.round(area.y+area.height-81*s);
+        held=true;
+        pointer={x:area.x+area.width-105,y:area.y+Math.round(80*s)};
+        await run(id=>{
+          const el=document.querySelector('[data-mascot-id="'+id+'"]');
+          const r=el.getBoundingClientRect();
+          const fire=(type,dx)=>el.dispatchEvent(new PointerEvent(type,
+            {button:0,buttons:1,pointerId:22,clientX:r.left+48+dx,clientY:r.bottom-15,bubbles:true}));
+          fire('pointerdown',0);fire('pointermove',16);
+          window.finishFall=()=>fire('pointerup',16);
+        },i?'dragon':'cat');
+        await delay(235);
+        const pet=[...drawn.values()].at(-1);
+        assert.equal(pet?.scale,s);
+        const start=pet.y;
+        pet.steps.length=0;
+        held=false;
+        await run(()=>finishFall());
+        await delay(1700);
+        assert.equal(pet.y,target,'landed on work area');
+        // Measure actual Win32 moves while the pet is descending, excluding
+        // slow subpixel movement at release and the turnaround at impact.
+        const end=pet.steps.findIndex(p=>p.y>=target-1);
+        assert.ok(end>0,'no floor contact');
+        const moves=pet.steps.slice(0,end+1).filter(p=>p.y>=start+80*s);
+        const gaps=moves.slice(1).map((p,j)=>p.t-moves[j].t).sort((a,b)=>a-b);
+        const px=moves.slice(1).map((p,j)=>p.y-moves[j].y);
+        assert.ok(gaps.length && px.every(d=>d>0));
+        const ms=n=>Math.round(n*10)/10;
+        stats.push({scale:s,moves:moves.length,meanMs:ms((moves.at(-1).t-moves[0].t)/gaps.length),
+          p95ms:ms(gaps[Math.ceil(.95*gaps.length)-1]),maxPx:Math.max(...px)});
+      }
+      console.log('Native gravity',JSON.stringify(stats));
+      for(const report of stats){
+        assert.ok(report.meanMs<22 && report.p95ms<32,'irregular or low-rate fall '+JSON.stringify(report));
+      }
       app.quit();return;
     }
     if(mode==='tower'){

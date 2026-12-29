@@ -176,3 +176,7 @@ responses, plus five original walking games spanning one display. The local
 animation rig and the independent Win32 sprites share the collision solver.
 Implemented gravity, swept landings, manual snap cues, support removal,
 independent desktop stacks and sequential dismounts.
+
+MoyuPals 1.8.1, 2026-12-29. Paced desktop falls, rebounds and stacking
+by display refresh. Gravity starts at release or loss of support and
+excludes time spent on hold. Added native frame pacing regression tests.

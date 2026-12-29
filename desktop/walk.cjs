@@ -38,6 +38,7 @@ function createWalker(random = Math.random) {
     }));
     areas=displays;
     stops=available;
+    if(paused && !hold && phase==='down')previous=now;
     paused=hold;
     reduced=reduce;
     const disable=automatic && !roam;
@@ -79,6 +80,7 @@ function createWalker(random = Math.random) {
     } else if(phase==='rest' && at.landmark && inputs.supported){
       const spot=inputs.supported(at);
       if(spot.y>at.y+2){
+        previous=now;
         fallSpeed=0;
         setDestination(spot,'down',now);
       }
@@ -104,8 +106,9 @@ function createWalker(random = Math.random) {
     if (!state().walking) return state();
     const surface=nearest(areas,at);
     if(phase==='down'){
+      const initial=fallSpeed;
       fallSpeed=Math.min(1530,fallSpeed+2460*seconds);
-      at={...at,y:at.y+fallSpeed*seconds*surface.scale};
+      at={...at,y:at.y+(initial+fallSpeed)*.5*seconds*surface.scale};
       if(at.y>=destination.y)arrive(now);
       return state();
     }

@@ -833,7 +833,9 @@ function installIpc() {
       b=>actorIds.includes(b?.id)&&Number.isFinite(b.x)&&Number.isFinite(b.y)));
   });
   ipcMain.on('walk-frame', event=>{
-    if (walkTimer && isSender(event) && performance.now()-lastStep>5) walkFrame();
+    if (!walkTimer || !isSender(event)) return;
+    // A valid high-refresh frame can arrive less than 5 ms after the last.
+    if (performance.now()-lastStep>(walker.state().phase==='down'?1:5)) walkFrame();
   });
   ipcMain.on('walk-to-cursor',event=>{
     if (isSender(event) && capturing && !editingLayout && !reducedMotion) {

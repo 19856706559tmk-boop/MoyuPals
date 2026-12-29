@@ -12,8 +12,12 @@ function createStage(element) {
   function clockWalk(now) {
     stepRequest=0;
     if (!power.travelling) return;
-    const ms=1000/(power.eco ? 30 : 60);
-    if (now+.5>=nextStep) {
+    // Keep group falls on display frames. Throttle ordinary walks only.
+    if (power.phase==='down') {
+      nextStep=0;
+      companion.walkFrame();
+    } else if (now+.5>=nextStep) {
+      const ms=1000/(power.eco ? 30 : 60);
       nextStep=nextStep && now<nextStep+ms ? nextStep+ms : now+ms;
       companion.walkFrame();
     }

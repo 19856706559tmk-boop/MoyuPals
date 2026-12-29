@@ -4,6 +4,39 @@ import {setTimeout as delay} from 'node:timers/promises';
 import gravity from '../desktop/gravity.cjs';
 import {outings} from '../desktop/outings.cjs';
 import {createWalker} from '../desktop/walk.cjs';
+import windows from '../desktop/windows.cjs';
+
+test('The desktop clock cancels stale refreshes, survives a stalled compositor and stops when idle',async()=>{
+  const callbacks=[];
+  let ticks=0;
+  const clock=windows.frameClock(()=>ticks++,cb=>callbacks.push(cb));
+  try{
+    clock.frame();
+    clock.frame();
+    assert.equal(callbacks.length,1);
+    clock.cancel();
+    callbacks.shift()(null,0);
+    assert.equal(ticks,0);
+    clock.frame();
+    await delay(4);
+    callbacks.shift()(null,0);
+    assert.equal(ticks,1);
+    clock.frame();
+    await waitUntil(()=>ticks===2,300);
+    clock.frame();
+    assert.equal(callbacks.length,1,'do not queue a second blocked wait');
+    clock.after(500);
+    callbacks.shift()(null,0);
+    assert.equal(ticks,2,'a late frame must not interrupt idle timing');
+    clock.frame();
+    callbacks.shift()(Error('no composition'));
+    assert.equal(ticks,2);
+    await waitUntil(()=>ticks===3,300);
+    clock.cancel();
+    await delay(50);
+    assert.equal(ticks,3);
+  }finally{clock.cancel();}
+});
 
 test('A nearby crown attracts, holds through a little jitter and releases on pull-away or a side approach',()=>{
   for(const s of [1,1.25,1.5,2]){
@@ -65,11 +98,17 @@ test('Group outings stop on solid surfaces and drop to the next one after loss o
   while(now<12000&&walker.state().phase!=='rest')walker.step(now+=25);
   assert.equal(walker.state().at.y,389);
   platforms.shift();
+  now+=700; // the time waiting on the ledge is not part of the fall
   walker.sync(inputs,now);
   assert.equal(walker.state().phase,'down');
+  assert.equal(walker.step(now).at.y,389);
   const a=walker.step(now+=50).at.y;
   const b=walker.step(now+=50).at.y;
   assert.ok(b-a>a-389);
+  walker.sync({...inputs,hold:true},now);
+  walker.step(now+=400);
+  walker.sync(inputs,now+=380);
+  assert.equal(walker.step(now).at.y,b,'a pause during the fall cannot add velocity or displacement');
   while(now<15000&&walker.state().phase!=='rest')walker.step(now+=25);
   assert.equal(walker.state().at.y,625);
   platforms=[];
@@ -107,6 +146,40 @@ function fixture(){
       cursor.x=x;cursor.y=y-12;
     }};
 }
+test('The first fall starts at release without inheriting time spent stationary',async()=>{
+  const f=fixture();
+  try{
+    f.prefs.eco=true;
+    f.lift('cat',1090,180);
+    f.drop();
+    assert.ok(f.field.busy);
+    await waitUntil(()=>f.log.cat.ys.length>=2,550);
+    assert.ok(f.log.cat.ys[1]<185,'first movement should start gently '+f.log.cat.ys[1]);
+  }finally{f.field.close();}
+});
+test('Catching one falling pet leaves the others in motion and does not charge time spent held',async()=>{
+  const f=fixture();
+  try{
+    f.prefs.eco=true;
+    for(const [n,id] of ['cat','dragon','clawd'].entries()){
+      f.lift(id,740+n*185,125);
+      f.drop();
+    }
+    const {cat,dragon,clawd}=f.log;
+    await waitUntil(()=>cat.y>=245);
+    const y=cat.y;
+    f.move('cat',cat.x,y);
+    await delay(190);
+    assert.equal(cat.y,y);
+    assert.ok(dragon.y>y+90 && clawd.y>y+90);
+    const first=cat.ys.length;
+    f.drop();
+    await waitUntil(()=>cat.ys.length>first);
+    assert.ok(cat.ys[first]-y<52,'no catch-up jump after a hold');
+    await waitUntil(()=>!f.field.busy);
+    for(const pet of [cat,dragon,clawd])assert.equal(pet.y,940);
+  }finally{f.field.close();}
+});
 async function waitUntil(ok,ms=2500){
   const start=Date.now();
   while(!ok()&&Date.now()-start<ms)await delay(25);
