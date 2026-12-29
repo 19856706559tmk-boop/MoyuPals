@@ -2,10 +2,79 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import bodies from '../shared/bodies.js';
 import trail from '../shared/trail.js';
+import troupe from '../shared/troupe.js';
 import {outings} from '../desktop/outings.cjs';
 
 const ids=['clawd','cat','dragon','whale','cowboy','shades','wizard'];
 const row=(id,x,more={})=>({id,x,y:0,lo:50,hi:366,...more});
+test('Tug uses the visible group, clears a working observer and keeps the rope at paw height',()=>{
+  const pair=['dragon','clawd'];
+  for (const away of [true,false]) {
+    const actors={dragon:{x:95},cat:{x:204,busy:true,outside:away},clawd:{x:312}};
+    const p=troupe.plan('tug',actors,pair,()=>.3);
+    assert.equal(p.split,!away);
+    const xs=pair.map(id=>actors[id].x);
+    let last=xs,playing=0,crossed=false;
+    for(let ms=0;ms<=p.duration;ms+=12){
+      const frame=troupe.motion(p,ms,xs,408);
+      p.offsets=frame;
+      const [a,b]=frame;
+      assert.ok(b.x-a.x>=47);
+      for(const [i,v] of frame.entries()){
+        assert.ok(v.x>=30 && v.x<=378 && Math.abs(v.x-last[i])<6);
+        if(!away && Math.abs(v.x-204)<40+bodies.radius(pair[i])){
+          assert.ok(v.y<=-64,'passing pet must clear the work label');
+          crossed=true;
+        }
+      }
+      last=frame.map(v=>v.x);
+      const marks=[];
+      troupe.paint({fillRect(x,y,w,h){marks.push({x,y,w,h,ink:this.fillStyle});}},'tug',ms,last,156,p);
+      const rope=marks.filter(m=>m.ink==='#ca8644');
+      if(!rope.length)continue;
+      playing++;
+      assert.ok(rope.every(m=>m.y>130 && m.y+m.h<=157),'rope cannot rise overhead');
+      assert.ok(!away? a.x>204+62 || b.x<204-62 : a.x<204 && b.x>204);
+      assert.ok(a.y===0 && b.y===0);
+      assert.ok(Math.min(...rope.map(m=>m.x))<a.x+26 && Math.max(...rope.map(m=>m.x))>b.x-26);
+    }
+    assert.ok(playing>180);
+    assert.equal(crossed,!away);
+    assert.deepEqual(troupe.motion(p,p.duration,xs,408).map(m=>m.x),xs);
+  }
+});
+test('A full cast can play at either screen edge without moving workers, crossing spectators or snagging the rope',()=>{
+  for(const shift of [0,232])for(const direction of [.2,.8]){
+    const lineup=['clawd','cowboy','dragon','whale','wizard','cat','shades'];
+    const xs=[56,99,157,226,269,311,356].map(x=>shift+x);
+    const actors=Object.fromEntries(lineup.map((id,i)=>[id,{x:xs[i],busy:id==='dragon'}]));
+    for(const pair of [['clawd','cat'],['clawd','whale'],['whale','cat']]){
+      const stage={width:640,obstacle:{x:shift,width:408}};
+      const p=troupe.plan('tug',actors,pair,()=>direction,stage);
+      assert.ok(p);
+      assert.equal(p.tug.first,direction<.5?-1:1);
+      assert.equal(troupe.plan('tug',actors,pair,()=>direction,{...stage,width:408,obstacle:{x:0,width:408}}),null);
+      const origin=pair.map(id=>actors[id].x);
+      for(let ms=0;ms<p.duration;ms+=15){
+        const pose=troupe.motion(p,ms,origin,stage.width);
+        const [a,b]=pose;
+        assert.ok(a.x>=30&&b.x<=610&&b.x-a.x>=46);
+        for(const [i,v] of pose.entries()){
+          for(const id of lineup){
+            if(pair.includes(id))continue;
+            const other=actors[id];
+            const clearance=bodies.radius(pair[i])+(other.busy?40:bodies.radius(id));
+            if(Math.abs(other.x-v.x)<clearance-.01)assert.ok(-v.y>=(other.busy?64:bodies.height(id)-2),
+              JSON.stringify({pair,id,ms,x:v.x,y:v.y,block:other.x}));
+          }
+        }
+        if(ms>=p.tug.enter && ms<=p.tug.leave)
+          assert.ok(shift?b.x+26<shift:a.x-26>408);
+      }
+      assert.deepEqual(troupe.motion(p,p.duration,origin,640).map(v=>v.x),origin);
+    }
+  }
+});
 test('Physical bodies stop head-on passes even when a long frame skips contact',()=>{
   const left=row('clawd',260,{prev:138}),right=row('dragon',180,{prev:212});
   const hits=bodies.resolve([left,right]);

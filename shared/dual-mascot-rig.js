@@ -2971,7 +2971,8 @@
       lastChromaFxAt = fxNow;
       fxCanvasCleared = false;
       const wide=scene?.wide;
-      const wCss = wide?scene.width:max(240, readStageWidth());
+      const expanded=wide || scene?.room;
+      const wCss = expanded?scene.width:max(240, readStageWidth());
       const hCss = 160;
       // Pixel-art props use a 1x backing store for a monitor-wide run. The
       // small character canvases retain their original high-DPI resolution.
@@ -2980,7 +2981,7 @@
       const th = round(hCss * res);
       if (fxCanvas.style?.display === 'none') fxCanvas.style.display = '';
       if (fxCanvas.width !== tw || fxCanvas.height !== th) {
-        fxCanvas.style.left=wide?(-scene.offset)+'px':'0px';
+        fxCanvas.style.left=expanded?(-scene.offset)+'px':'0px';
         fxCanvas.width = tw;
         fxCanvas.height = th;
         if (fxCanvas.style) { fxCanvas.style.width = `${wCss}px`; fxCanvas.style.height = `${hCss}px`; }
@@ -3019,11 +3020,12 @@
         let xs=scene.order.map(id=>getEntWorldCx(getEnt(id)));
         if (scene.gap || scene.duo || scene.group) {
           const offsets=troupe.motion(scene,elapsed,xs,wCss);
-          // Other companions may be standing inside a duet's path. Keep the
-          // original left/right order and draw props at the corrected hands.
+          // A tug participant may change sides during the approach jump.
+          // Solve in strip coordinates, keeping the stage origins untouched.
+          const shift=scene.room?scene.offset:0;
           const cast=allActiveEnts().filter(a=>!a.stackedOn).map(actor=>{
-            const i=scene.order.indexOf(actor.id), origin=getEntWorldCx(actor);
-            return {id:actor.id,prev:origin,x:offsets[i]?.x??origin,y:offsets[i]?.y??actor.y,
+            const i=scene.order.indexOf(actor.id), origin=getEntWorldCx(actor)+shift;
+            return {id:actor.id,prev:scene.tug?undefined:origin,x:offsets[i]?.x??origin,y:offsets[i]?.y??actor.y,
               lo:30,hi:wCss-30,fixed:i<0,busy:i<0&&isWorking(actor),i};
           });
           bodies.resolve(cast);
@@ -3031,7 +3033,7 @@
           scene.offsets=offsets;
           xs=offsets.map((o,i)=>{
             const actor=getEnt(scene.order[i]);
-            actor.showMotion=o;
+            actor.showMotion=shift?{...o,x:o.x-shift}:o;
             if(isMiniEnt(actor))applyMiniTransform(actor,actor.px,0,miniZ(actor));
             else applyActorTransform(actor,fxNow);
             return o.x;
@@ -3951,6 +3953,8 @@
         nextRoam=now+2400;
         nextWalk=now+3700;
         nextShow=max(now+13000,min(nextShow,now+26000));
+      }
+      if(completed.wide || completed.room){
         fxCanvas.style.left='0px';
         options.onTrailEnd?.(completed.token);
       }
@@ -4003,6 +4007,10 @@
       const now=nowMs();
       const present=allActiveEnts();
       if(present.length<2||present.some(a=>a.dragging))return false;
+      if(info.key==='tug'){
+        if(!info.pair?.every(id=>present.includes(getEnt(id))&&!isWorking(getEnt(id))))return false;
+        return beginShow('tug',now,info.pair,info);
+      }
       if(info.auto && (scene||hasJobs()||stackPlan||towerTransfer||dozing||cyclePhase!=='roam'||
           now<duetUntil||present.some(a=>a.stackedOn||a.leap||a.ballisticActive||roamIdle(a)!=='auto')))return false;
       cancelStack();
@@ -4033,17 +4041,29 @@
       return true;
     }
     function recallTrail(){
+      if(scene?.room){endShow();return;}
       if(!scene?.wide)return;
       trail.recall(scene,nowMs()-scene.start);
       duetUntil=scene.start+scene.duration;
     }
 
-    function beginShow(key, now, pair) {
+    function beginShow(key, now, pair, room) {
       if (!troupe || disposed || reducedMotion || options.editingLayout || yieldMode !== 'none') return false;
-      const ensemble=groups.includes(key);
       const present=allActiveEnts();
-      const players=ensemble ? Object.fromEntries(present.map(a=>[a.id,{x:getEntWorldCx(a)}])) : actors;
-      const plan = troupe.plan(key, players, pair);
+      // A lifted pet retains its canvas and former coordinates. It can no
+      // longer occupy a place between the two performers on this stage.
+      const shift=room?.offset||0;
+      const players=Object.fromEntries(present.map(a=>[a.id,{x:getEntWorldCx(a)+shift,
+        busy:isWorking(a),stackedOn:a.stackedOn}]));
+      const obstacle=options.obstacle;
+      const plan = troupe.plan(key,players,pair,random,{width:room?.width||readStageWidth(),headroom:availableHeight()-37,
+        left:room?0:options.roamLeft||0,obstacle:obstacle && obstacle.y<0 && obstacle.y+obstacle.height>-38?
+          {...obstacle,x:obstacle.x+shift}:null});
+      if(!plan && key==='tug' && !room && options.onTugRoom && pair?.length===2){
+        if(scene?.room || scene?.wide)endShow();
+        options.onTugRoom(pair);
+        return true;
+      }
       if (!plan || plan.order.some(id => !present.includes(getEnt(id)) || getEnt(id).dragging)) return false;
       cancelStack();
       endShow();
@@ -4059,6 +4079,7 @@
       }
       const speed=readBehavior().showSpeed/100;
       scene = { ...plan, start: now, speed };
+      if(room)Object.assign(scene,{room:true,width:room.width,offset:shift,token:room.token});
       // A free spectator looks toward the pair. A working pet keeps its
       // job, canvas and position even if it stands between the two players.
       if (plan.duo) {
@@ -6824,7 +6845,7 @@
           // not dislodge a rider in a tower the user explicitly requested.
           if (Object.keys(jobs).some(id => !working[id])) {
             cancelStack();
-            if(scene?.order.some(id=>jobs[id] && !working[id])){
+            if(scene?.tug || scene?.order.some(id=>jobs[id] && !working[id])){
               if(scene.wide)recallTrail();
               else endShow();
             }
@@ -7065,6 +7086,8 @@
           return;
         }
         if(action==='dock'){
+          // A new arrival can occupy the reserved stretch of ground.
+          if(scene?.tug)endShow();
           delete ent.el.dataset.outside;
           ent.outside=null;
           ent.contactX=null;
@@ -7103,7 +7126,7 @@
       },
       encounter:nearby,
       beginTrail,recallTrail,
-      stopTrail(){if(scene?.wide)endShow();},
+      stopTrail(){if(scene?.wide||scene?.room)endShow();},
       teamCue(action) {
         if (disposed || options.editingLayout || reducedMotion) return;
         if (action==='shuffleShow') {
@@ -7538,7 +7561,7 @@
       },
       syncPowerState: syncPwr,
       dispose() {
-        if(scene?.wide)endShow();
+        if(scene?.wide||scene?.room)endShow();
         disposed = true;
         rim.on = false;
         rim.s = 0;

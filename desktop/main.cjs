@@ -440,7 +440,7 @@ function openCompanionMenu(id, x, y, context, away=null) {
   const teamMenu = {
     label: '伙伴互动',
     submenu: [
-      ...(wide?[{label:'结束横屏，走回去',click:()=>send('trail',{recall:true})}]:[{
+      ...(wide?[{label:wide.tug?'结束拔河':'结束横屏，走回去',click:()=>send('trail',{recall:true})}]:[{
         label:'横屏大冒险',enabled:count>=2&&!reducedMotion,
         submenu:[{label:'随机来一场',click:()=>field.gather(()=>startTrail())},
           ...Object.entries(trail.titles).map(([key,label])=>({label,click:()=>field.gather(()=>startTrail(key))}))],
@@ -615,37 +615,42 @@ function paintWalk(state) {
 
 // Expand only the horizontal strip containing the feet, maintaining the
 // normal stage's local coordinate system and the original monitor DPI.
-function startTrail(key,auto=false) {
+function startTrail(key,auto=false,pair) {
   const state=walker.state();
-  if(wide || reducedMotion || editingLayout || !lastBox || !state.at || !overlay.isVisible() || field.size)return;
+  if(wide || reducedMotion || editingLayout || !lastBox || !state.at || !overlay.isVisible() || (!pair&&field.size))return;
   const area=nearest(displays,state.at);
-  const width=Math.round(area.width/area.scale);
-  const offset=(lastBox.x-area.x)/area.scale;
-  if(width<640 || offset<-1 || offset+stageWidth>width+1)return;
+  // A crowded tug only needs room for two pets beside the existing group.
+  const extra=Math.ceil(232*area.scale);
+  const x=pair?Math.max(area.x,lastBox.x-extra):area.x;
+  const right=pair?Math.min(area.x+area.width,lastBox.x+lastBox.width+extra):area.x+area.width;
+  const width=Math.round((right-x)/area.scale);
+  const offset=(lastBox.x-x)/area.scale;
+  if((!pair&&width<640) || offset<-1 || offset+stageWidth>width+1)return;
   const token=++trailSerial;
   stopWalking();
   // A non-resizable Electron window also pins its Win32 min/max track
   // width. Relax that constraint only for this temporary strip.
   overlay.setResizable(true);
-  if(!moveStage(overlayHandle,{...lastBox,x:area.x,width:area.width})){
+  if(!moveStage(overlayHandle,{...lastBox,x,width:right-x})){
     overlay.setResizable(false);
     return;
   }
-  wide={token,started:Date.now(),auto};
+  wide={token,started:Date.now(),auto,tug:!!pair};
   if(state.walking)placeOverlay();
   if(!key)key=trails.take();
-  else trails.seen(key);
-  send('trail',{key,auto,token,width,offset,reverse:auto && Math.random()<.4});
+  else if(!pair)trails.seen(key);
+  send('trail',{key,auto,token,width,offset,pair,reverse:auto && Math.random()<.4});
 }
 function finishTrail(token,accepted=true){
   if(!wide || token!==wide.token)return;
+  const tug=wide.tug;
   wide=null;
   if(lastBox && overlayHandle && !quitting){
     moveStage(overlayHandle,lastBox);
     overlay.setResizable(false);
   }
   const now=Date.now();
-  nextTrail=now+(accepted ? 185000+Math.random()*115000 : 12000+Math.random()*10000);
+  if(!tug)nextTrail=now+(accepted ? 185000+Math.random()*115000 : 12000+Math.random()*10000);
   if(accepted)walker.postpone(now);
   stageBusy=false;
 }
@@ -817,6 +822,10 @@ function installIpc() {
     syncMouseInput();
   });
   ipcMain.on('stage-busy', (event,busy) => { if (isSender(event)) stageBusy = busy === true; });
+  ipcMain.on('tug-room',(event,pair)=>{
+    if(isSender(event)&&Array.isArray(pair)&&pair.length===2&&pair[0]!==pair[1]&&
+        pair.every(id=>Object.hasOwn(mainKeys,id)&&onStage(id)))startTrail('tug',false,pair);
+  });
   ipcMain.on('trail-end',(event,token,accepted)=>{
     if(isSender(event))finishTrail(token,accepted===true);
   });

@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('companion', {
   onPower: listener => ipcRenderer.on('pal-power', (_event, state) => listener(state)),
   stageBusy: value => ipcRenderer.send('stage-busy',value),
   onTrail: listener=>ipcRenderer.on('trail',(_event,value)=>listener(value)),
+  tugRoom: pair=>ipcRenderer.send('tug-room',pair),
   trailEnd: (token,accepted)=>ipcRenderer.send('trail-end',token,accepted),
   getConfig: () => ipcRenderer.invoke('get-config'),
   theme: () => ipcRenderer.invoke('get-theme'),

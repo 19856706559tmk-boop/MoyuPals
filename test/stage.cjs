@@ -65,6 +65,40 @@ app.whenReady().then(async () => {
   await run(()=>rig.setState({jobs:{dragon:'read',cat:'search'}}));
   assert.equal((await snap()).scene,null);
   await run(()=>rig.setState({jobs:{}}));
+  // Detaching the middle pet must not leave an invisible obstacle. Docking
+  // during a pull, or starting a job, must clear both props and transforms.
+  await run(()=>{
+    rig.outside({id:'dragon',action:'idle',restore:true});
+    rig.teamCue('tug');
+  });
+  const ropePaint=await waitFor(v=>v.scene?.key==='tug' && v.scene.beat>=2,3600);
+  const [left,right]=ropePaint.scene.offsets;
+  assert.ok(left.x<240 && right.x>240 && left.y===0 && right.y===0);
+  const marks=()=>run(()=>{
+    const fx=document.querySelector('.ag-v2-chroma-fx');
+    if(!fx.width)return [];
+    const rgba=fx.getContext('2d').getImageData(0,0,fx.width,fx.height).data;
+    const rows=[];
+    for(let k=0;k<rgba.length;k+=4){
+      if(rgba[k]===202&&rgba[k+1]===134&&rgba[k+2]===68)
+        rows.push(Math.floor(k/4/fx.width)*160/fx.height);
+    }
+    return rows;
+  });
+  const rows=await marks();
+  assert.ok(rows.length>25 && Math.min(...rows)>130 && Math.max(...rows)<158);
+  await run(()=>rig.outside({id:'dragon',action:'dock',cx:240,dy:0}));
+  assert.equal((await snap()).scene,null);
+  assert.equal((await marks()).length,0);
+  await run(()=>{rig.setState({jobs:{dragon:'code'}});rig.teamCue('tug');});
+  const match=await waitFor(v=>v.scene?.key==='tug' && v.scene.beat>=2,4900);
+  assert.ok(match.scene.offsets.every(a=>a.x<175) || match.scene.offsets.every(a=>a.x>305));
+  assert.ok(match.actions.includes('code') && (await marks()).length>25);
+  await run(()=>rig.setState({jobs:{dragon:'code',clawd:'read'}}));
+  assert.equal((await snap()).scene,null);
+  assert.equal((await marks()).length,0);
+  await run(()=>rig.setState({jobs:{}}));
+  console.log('PASS tug with an absent middle pet, low rope, docking, work and cancellation');
   await run(()=>rig.teamCue('rope'));
   const jump=await waitFor(s=>s.scene?.key==='rope' && s.scene.offsets?.[1]?.y<-28,4700);
   assert.equal(jump.scene.order.length,3);

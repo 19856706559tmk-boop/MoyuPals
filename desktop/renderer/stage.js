@@ -38,6 +38,7 @@ function createStage(element) {
     companion.trailEnd(token,accepted);
   }
   mountOptions.onTrailEnd=closeTrail;
+  mountOptions.onTugRoom=companion.tugRoom;
   companion.onTrail(info=>{
     if(info.abort){rig?.stopTrail();return;}
     if(info.recall){rig?.recallTrail();return;}

@@ -1,9 +1,9 @@
 // MoyuPals · 2026-12-26. The three actors and their travelling props share one clock.
 (function (root, create) {
-  const api = create();
+  const api = create(typeof module==='object' && module.exports?require('./bodies.js'):root.MoyuBodies);
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.MoyuTroupe = api;
-})(globalThis, function () {
+})(globalThis, function (bodies) {
   'use strict';
 
   const roster = 'r:c1,k1,d1';
@@ -154,10 +154,11 @@
         [3570,'gaze','squash'],[3860,'wow','wave'],[4680,'flat','happy'],[5110,'pet','salute']],
     },
     tug: {
-      title:'拔河较劲',duration:5550,
-      beats:[[0,'salute','salute'],[780,'squash','squash'],[1450,'angry','wow'],
-        [2280,'wow','angry'],[3020,'angry','angry'],[3930,'flat','flat'],
-        [4550,'tilt','tilt'],[4940,'happy','happy']],
+      title:'拔河较劲',duration:5210,
+      beats:[[0,'lookNod','lookNod'],[340,'squash','squash'],[810,'angry','wow'],
+        [1510,'wow','angry'],[2340,'angry','squash'],[2770,'squash','angry'],
+        [3080,'angry','angry'],[3490,'wow','wow'],[3740,'flat','flat'],
+        [4210,'tilt','tilt'],[4630,'happy','happy']],
     },
     five: {
       title:'默契击掌',duration:4900,
@@ -468,10 +469,81 @@
     for (let k=0;k<=steps;k++) pixel(ctx,x+(endX-x)*k/steps,y+(endY-y)*k/steps,color,size);
   }
   const palette={clawd:'#dd7958',cat:'#a688eb',dragon:'#dce6fb',whale:'#68a5ea'};
+
+  // Reserve the complete rope plus recoil on one piece of clear ground.
+  // Choose the nearest usable space once, without moving any spectators.
+  function stageTug(show,actors,random,{width=408,left=0,obstacle,headroom=120}={}) {
+    const pair=show.order, from=pair.map(id=>actors[id].x);
+    const crowd=Object.entries(actors).filter(([id,p])=>!pair.includes(id)&&!p.outside&&!p.stackedOn)
+      .map(([id,p])=>({x:p.x,r:p.busy?40:bodies.radius(id),height:p.height||bodies.height(id),busy:p.busy}));
+    const blocked=crowd.map(p=>[p.x-p.r-36,p.x+p.r+36]);
+    if(obstacle)blocked.push([obstacle.x-36,obstacle.x+obstacle.width+36]);
+    blocked.sort((a,b)=>a[0]-b[0]);
+    let lo=left+40, score=Infinity, to;
+    for(const [stop,next] of [...blocked,[width-40,width]]){
+      const hi=min(stop,width-40);
+      const gap=min(136,hi-lo);
+      if(gap>=68){
+        const a=min(hi-gap,max(lo,(from[0]+from[1]-gap)/2)),b=a+gap;
+        const distance=Math.abs(a-from[0])+Math.abs(b-from[1])+(136-gap)*1.4;
+        if(distance<score){score=distance;to=[a,b];}
+      }
+      lo=max(lo,next);
+    }
+    if(!to)return null;
+    let takeoff=0;
+    const jumps=from.map((x,i)=>{
+      let height=0;
+      for(const p of crowd)if((x-p.x)*(to[i]-p.x)<0){
+        const clearance=p.busy?64:p.height;
+        height=max(height,min(headroom,clearance+36));
+        // Invert the parabolic lift to clear the label before moving
+        // sideways, even when standing near the top of the screen.
+        takeoff=max(takeoff,(1-Math.sqrt(max(0,1-clearance/max(1,height))))/2);
+      }
+      return height;
+    });
+    if(takeoff>=.5)return null;
+    const travel=max(...to.map((x,i)=>Math.abs(x-from[i])));
+    const enter=round(takeoff?max(950,min(1580,travel*6.2)):max(420,travel*6.8));
+    const first=random()<.5?-1:1;
+    const leave=enter+show.duration;
+    show.tug={from,to,jumps,takeoff,enter,leave,first};
+    show.beats=[[0,'walk','walk'],...show.beats.map(([t,a,b])=>[enter+t,...(first<0?[a,b]:[b,a])]),
+      [leave,'walk','walk']];
+    show.duration=leave+enter;
+    return show;
+  }
+
+  function tugMotion(p,ms){
+    const {from,to,jumps,takeoff,enter,leave,first}=p.tug;
+    const t=ms-enter, returning=ms>leave;
+    const travel=unit((returning?p.duration-ms:ms)/enter);
+    // Start the jump before crossing a neighbour's hit box. Both paws
+    // return to ground before either end of the rope becomes visible.
+    const step=ease((travel-takeoff)/(1-2*takeoff));
+    const pull=first*(hop(t,680,860,7)-hop(t,1420,970,8)+hop(t,2320,500,5)-hop(t,2780,540,6));
+    const brace=ease((t-360)/400)*ease((3500-t)/150);
+    const slip=hop(t,3470,760,8);
+    return from.map((start,i)=>{
+      const dir=i?-1:1;
+      const x=start+(to[i]-start)*step;
+      if(travel<1) {
+        const lift=(jumps[i]||0)*4*travel*(1-travel);
+        const face=Math.sign(to[i]-start)*(returning?-1:1);
+        return {x,y:-lift,tilt:lift?face*7*sin(2*PI*travel):0,face};
+      }
+      const strain=brace*(8+1.4*sin(t/64))+slip*1.8;
+      return {x:x+pull-dir*slip,y:-hop(t,3490,260,7),
+        tilt:-dir*strain+pull*.56,face:dir};
+    });
+  }
+
   // Movement stays relative to the actors' ground positions. No layout edits
   // are needed and interruption always leaves the original coordinates intact.
   function motion(plan,ms,xs,width) {
     if(plan.group)return groupMotion(plan,ms,xs,width);
+    if(plan.tug)return tugMotion(plan,ms);
     const key=plan.key, n=xs.length, mid=(xs[0]+xs[n-1])/2;
     const gap=min(plan.gap||0,(width-96)/2);
     const center=min(width-48-gap,max(48+gap,mid));
@@ -504,10 +576,6 @@
         if(!plan.split) dx=dir*max(0,(xs[1]-xs[0]-53)/2)*reach;
         y-=hop(ms,1730,740,24)+hop(ms,2870,740,30);
         tilt=dir*reach*7;
-      } else if(key==='tug'){
-        const pull=sin((ms-880)/280)*ease((ms-800)/400)*ease((4000-ms)/270);
-        dx=11*pull-dir*hop(ms,3810,1300,13);
-        tilt=-dir*reach*8+pull*6;
       } else if(key==='shuttle'){
         for(let j=i;j<4;j+=2)y-=hop(ms,410+j*1080,550,14+j*3);
       } else if(key==='duel') {
@@ -516,6 +584,50 @@
       else if(key==='snack')tilt=dir*reach*5;
       return {x:min(width-32,max(32,x+dx)),y,tilt};
     });
+  }
+
+  function paintTug(ctx,p,ms,xs,floor) {
+    const t=ms-p.tug.enter;
+    const [a,b]=xs;
+    const rect=(x,y,w,h,c)=>{ctx.fillStyle=c;ctx.fillRect(round(x),round(y),w,h);};
+    // Braided strand and a tied ribbon, all measured from the live grips.
+    if(t>=170 && t<3490){
+      const grip=i=>bodies.radius(p.order[i])-5;
+      const left=a+grip(0),right=b-grip(1),mid=(left+right)/2;
+      const slack=1-ease((t-290)/490);
+      const y=floor-14+round(4*slack+sin(t/152));
+      for(let x=left;x<=right;x+=2){
+        const u=(x-left)/(right-left);
+        const h=y+round(4*u*(1-u)*(1+6*slack));
+        rect(x,h-2,3,5,'#744334');
+        rect(x,h-1,3,3,'#ca8644');
+        rect(x,h-1+Math.floor((x-left)/2)%3,2,1,'#ffdc85');
+      }
+      for(const x of [left,right]){
+        rect(x-3,y-4,7,9,'#73443a');
+        rect(x-2,y-3,5,7,'#fac16b');
+        rect(x-2,y-2,4,2,'#ffebac');
+      }
+      const knot=y+round(1+6*slack);
+      const sway=round(2*sin(t/170));
+      line(ctx,mid-1,knot,mid-4+sway,min(floor-2,knot+8),'#bc384e',3);
+      line(ctx,mid+1,knot,mid+4+sway,min(floor-3,knot+6),'#f85468',3);
+      rect(mid-3,knot-4,7,7,'#b7334b');
+      rect(mid-2,knot-3,5,5,'#ff6472');
+      rect(mid-1,knot-3,3,2,'#ffb591');
+    }
+    for(const [i,x] of [a,b].entries()){
+      const side=i?1:-1;
+      const scuff=side===p.tug.first?1660:920;
+      for(const start of [scuff,scuff+1150,3730]){
+        const u=(t-start)/360;
+        if(u<0 || u>1)continue;
+        for(let j=0;j<3;j++)pixel(ctx,x+side*(13+u*(9+j*4)),floor-(j+2)*6*u*(1-u),
+          j===1?'#eca759':'#e5c194',u<.6?3:2);
+      }
+      if(t>=4580 && ms<p.tug.leave)stamp(ctx,'heart',x,floor-45-10*ease((t-4580)/580),inks[0]);
+    }
+    burst(ctx,(a+b)/2,floor-28,(t-3480)/460,'#f9bf44',13,8);
   }
 
   // Object positions use the actors' live centres so resize and DPI changes preserve contact.
@@ -706,15 +818,7 @@
       }
       burst(ctx,a,lift(44),(ms-4710)/650,inks[1],21);
     } else if(scene==='tug'){
-      if(ms>480&&ms<3960){
-        const h=lift(15+raised*1.8);
-        for(const [i,x] of xs.entries())if(raised)line(ctx,x+18*(i?-1:1),lift(18),x,h,'#b1783c',3);
-        line(ctx,a+(raised?0:17),h,b-(raised?0:17),h,'#ca8644',4);
-        const x=center+12*sin((ms-880)/280);
-        for(let i=0;i<6;i++)line(ctx,x+2*i,h,x+2*i,h-14+i*2,'#f85468');
-      }
-      burst(ctx,center,lift(36+raised),(ms-3940)/660,'#f9bf44',21);
-      if(ms>4580)for(const x of xs)stamp(ctx,'heart',x,lift(48+10*ease((ms-4580)/580)),inks[0]);
+      paintTug(ctx,plan,ms,xs,floorY);
     } else if(scene==='five'){
       for(const start of [1710,2850]){
         const f=(ms-start)/1010;
@@ -761,7 +865,7 @@
       }
     }
   }
-  function plan(key, actors, participants, random=Math.random) {
+  function plan(key, actors, participants, random=Math.random, stage) {
     if(Object.hasOwn(groupTitles,key))return ensemble(key,actors,participants,random);
     const duo=Object.hasOwn(duets,key);
     if (!duo && !Object.hasOwn(scenes,key)) return null;
@@ -771,7 +875,8 @@
     if (!order.every(id => actors[id])) return null;
     const show={ ...(duo?duets:scenes)[key], key, order, index: -1,duo };
     if(duo){
-      show.split=Object.values(actors).some(p=>p.x>actors[order[0]].x&&p.x<actors[order[1]].x);
+      show.split=Object.values(actors).some(p=>!p.outside&&p.x>actors[order[0]].x&&p.x<actors[order[1]].x);
+      if(key==='tug')return stageTug(show,actors,random,stage);
       if (key==='duel') {
         show.winner=random()<.5?0:1;
         show.hand=Math.floor(random()*3);

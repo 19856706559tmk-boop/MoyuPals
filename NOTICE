@@ -180,3 +180,8 @@ independent desktop stacks and sequential dismounts.
 MoyuPals 1.8.1, 2026-12-29. Paced desktop falls, rebounds and stacking
 by display refresh. Gravity starts at release or loss of support and
 excludes time spent on hold. Added native frame pacing regression tests.
+
+MoyuPals 1.8.2, 2026-12-29. Reworked tug-of-war to choose a clear
+stretch of ground, skip detached spectators and draw the braided rope
+at the players' paws. Added tests for busy spectators, crowded casts,
+interrupted matches, stage restoration and both screen edges.

@@ -1,6 +1,6 @@
 {
   "name": "moyupals-desktop",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "private": true,
   "main": "main.cjs",
   "description": "摸鱼搭子 · Antigravity、Codex、ChatGPT 和 Claude 共用的三只像素伙伴",

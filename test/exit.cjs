@@ -12,7 +12,7 @@ if (!process.versions.electron) {
   const root=fs.realpathSync(os.tmpdir());
   const dir=fs.mkdtempSync(path.join(root,'moyupals-exit-'));
   try {
-    for (const action of ['all','last','normal','drag','tower','fall','wide','second','auto']) {
+    for (const action of ['all','last','normal','drag','tower','fall','wide','second','auto','tug']) {
       const child=spawnSync(exe,[__filename,action],{windowsHide:true,timeout:23000,encoding:'utf8',
         env:{...process.env,MOYU_TEST_DIR:dir}});
       assert.ifError(child.error);
@@ -45,6 +45,7 @@ if (!process.versions.electron) {
   });
   app.on('browser-window-created',(_,win)=>win.setOpacity(.01));
   const mode=process.argv[2];
+  if(mode==='tug')available.blocked={x:160,y:512,width:720,height:38};
   let clockOffset=0;
   if(mode==='auto'){
     const wall=Date.now;
@@ -62,7 +63,7 @@ if (!process.versions.electron) {
   let pointer={x:340,y:340},held=true;
   const drawn=new Map();
   let box;
-  if(mode==='drag'||mode==='tower'||mode==='fall'){
+  if(mode==='drag'||mode==='tower'||mode==='fall'||mode==='tug'){
     const move=winApi.moveStage;
     winApi.moveStage=(handle,rect)=>{box=rect;return move(handle,rect);};
     require('electron').Menu.prototype.popup=function(options){
@@ -81,7 +82,7 @@ if (!process.versions.electron) {
         paint(frame,scale,x,y){
           info.green=frame.data.some((v,i,d)=>i%4===0&&v===100&&d[i+1]===255&&d[i+2]===207&&d[i+3]===255);
           Object.assign(info,{scale,x,y,busy:frame.busy,visible:frame.data.some((a,i)=>i%4===3&&a>0)});
-          if(mode==='fall')frame.data.fill(0); // Keep the timed surface click-through.
+          if(mode==='fall'||mode==='tug')frame.data.fill(0); // Keep the timed surface click-through.
           sprite.paint(frame,scale,x,y);
         },
         move(x,y){
@@ -138,6 +139,68 @@ if (!process.versions.electron) {
       assert.equal(choices.at(-1),'全部退出');
       await pick(choices[0]);
     };
+    if(mode==='tug'){
+      const snap=()=>run(()=>stage.snapshot());
+      const home=overlay.getBounds();
+      await menu('cat','本次登场');
+      await pick('全员登场');
+      await delay(380);
+      const before=await snap();
+      const desk=before.actors.find(a=>a.id==='dragon').worldCx;
+      await menu('cat','伙伴互动');
+      await pick('双宠小剧场');
+      await pick('拔河较劲');
+      const active=await snap();
+      assert.equal(active.scene?.key,'tug');
+      assert.equal(active.scene.order.length,2);
+      assert.ok(!active.scene.order.includes('dragon'));
+      assert.ok(overlay.getBounds().width>home.width,'make space beside the group');
+      await run(ms=>{
+        const time=performance.now.bind(performance);
+        performance.now=()=>time()+ms;
+      },active.scene.duration/2/active.scene.speed);
+      await delay(250);
+      const match=await snap();
+      assert.equal(match.jobs.dragon,'busy');
+      assert.equal(match.actors.find(a=>a.id==='dragon').worldCx,desk);
+      const hands=match.scene.order.map(id=>match.actors.find(a=>a.id===id).rect.left+48);
+      assert.ok(hands[1]-hands[0]>=64);
+      assert.ok(hands.every(x=>x>=28&&x<overlay.getBounds().width-28));
+      assert.ok(hands[1]<match.scene.offset || hands[0]>match.scene.offset+408,'clear of the occupied stage');
+      await run(()=>{
+        const time=performance.now.bind(performance);
+        performance.now=()=>time()+16000;
+      });
+      await delay(480);
+      assert.equal((await snap()).scene,null);
+      assert.deepEqual(overlay.getBounds(),home);
+      assert.equal(await run(()=>document.documentElement.hasAttribute('data-trail')),false);
+      await menu('cat','伙伴互动');
+      await pick('双宠小剧场');
+      await pick('拔河较劲');
+      const second=await snap();
+      assert.equal(second.scene?.key,'tug');
+      const id=second.scene.order[0];
+      held=true;
+      pointer={x:box.x+150,y:box.y+88};
+      await run(id=>{
+        const pet=document.querySelector('[data-mascot-id="'+id+'"]');
+        const r=pet.getBoundingClientRect();
+        for(const [type,dx] of [['pointerdown',0],['pointermove',27]])pet.dispatchEvent(new PointerEvent(type,{
+          button:0,buttons:1,pointerId:24,clientX:r.left+48+dx,clientY:r.bottom-15,bubbles:true}));
+      },id);
+      await delay(300);
+      const after=await snap();
+      assert.equal(after.scene,null);
+      assert.ok(after.outside.includes(id));
+      assert.equal(drawn.size,1);
+      assert.deepEqual(overlay.getBounds(),home);
+      assert.equal(await run(()=>document.querySelector('.ag-v2-chroma-fx').width),0);
+      held=false;
+      await delay(190);
+      console.log('PASS crowded tug, stationary worker, both ends on screen, drag interruption and overlay restoration');
+      app.quit();return;
+    }
     if(mode==='auto'){
       const original=overlay.getBounds();
       clockOffset=79000;
