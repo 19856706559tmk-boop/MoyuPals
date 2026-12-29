@@ -54,6 +54,31 @@
   display: none !important;
 }
 
+/* A live task stays readable above every scenery canvas and body layer. */
+.stage .moyu-show-job {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 48;
+  white-space: nowrap;
+  border-radius: 4px;
+  border-left: 3px solid var(--accent);
+  padding: 2px 6px 2px 5px;
+  background: #353149;
+  color: #fffbf2;
+  font: 600 11px/15px "Microsoft YaHei UI",sans-serif;
+  pointer-events: none;
+}
+.stage .moyu-show-job::after {
+  content: "";
+  position: absolute;
+  bottom: -3px;
+  left: calc(50% - 3px);
+  width: 5px;
+  height: 3px;
+  background: var(--accent);
+}
+
 .stage .ag-v2-mini-pile {
   position: absolute;
   inset: auto auto -10px 12px;

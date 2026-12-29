@@ -89,6 +89,7 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
     return heads;
   }
   function startFall(pet,vx=0,vy=0){
+    pet.slide=null;
     pet.on=pet.pull=pet.dest=pet.place=pet.prev=pet.flight=pet.settleAt=null;
     if(!gravityOn()){
       pet.anchor=pet.x;
@@ -149,11 +150,12 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
     pose(base,'balance');
   }
   function falling(pet,area,now){
-    if(!gravityOn())return startFall(pet);
+    const hover=pet.flight.hover;
+    if(!gravityOn()&&(!hover||prefs().reduce))return startFall(pet);
     const a=floor();
     const anchor=a&&a.y>=area.y&&a.y<area.y+area.height ?
       {type:'composer',left:a.x,right:a.x+a.width,y:a.y,origin:a.x}:null;
-    const surfaces=gravity.floors(area,places(area,now),availableHeads(pet,area),anchor,pet.mini);
+    const surfaces=hover?[hover]:gravity.floors(area,places(area,now),availableHeads(pet,area),anchor,pet.mini);
     const stamp=performance.now();
     const hit=gravity.advance(pet,(stamp-pet.flight.last)/1000,area,surfaces);
     pet.flight.last=stamp;
@@ -167,7 +169,7 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
         return;
       }
     }
-    restAt(pet,hit,now,'squash');
+    restAt(pet,hover?null:hit,now,'squash');
     pet.settleAt=now+165;
   }
   function start(pet,p,dx,dy,again=false,ctrl=false){
@@ -205,6 +207,7 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
     g.moved=true;
     if(g.ctrl)return;
     removeSupport(pet);
+    pet.slide=null;
     pet.flight=pet.on=pet.pull=pet.settleAt=null;
     pet.returning=false;
     pet.prev=null;
@@ -279,7 +282,7 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
   function returnOne(pet) {
     if(grab?.pet===pet)return;
     removeSupport(pet);
-    pet.place=pet.dest=pet.flight=pet.pull=pet.on=pet.settleAt=null;
+    pet.slide=pet.place=pet.dest=pet.flight=pet.pull=pet.on=pet.settleAt=null;
     pet.returning=true;
     if(prefs().reduce)dock(pet);
     else schedule(0);
@@ -315,6 +318,10 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
       if(x<next.left||x>next.right||x<area.x||x>area.x+area.width||
           next.y<area.y+30*area.scale||next.y>area.y+area.height)return startFall(pet);
       if(Math.abs(x-pet.x)>1 || next.y!==pet.y){
+        if(pet.slide){
+          pet.slide.from+=x-pet.x;
+          pet.slide.to+=x-pet.x;
+        }
         pet.anchor+=x-pet.x;
         Object.assign(pet,within({x,y:next.y},area,pet.mini));
         pet.dest=null;
@@ -361,6 +368,63 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
       pet.dest.x=Math.max(low+pad,Math.min(high-pad,pet.dest.x));
     }
   }
+  // A detached pet's DOM sprite only supplies its pixels. Movement commands
+  // must go to the same native controller that handles pointer releases.
+  function perform(id,action){
+    const pet=pets.get(id);
+    if(!pet||!['toss','moonwalk'].includes(action))return false;
+    if(grab?.pet===pet||pet.returning||pet.pull||prefs().reduce)return true;
+    const area=nearest(displays(),pet),s=area.scale;
+    if(action==='toss'){
+      removeSupport(pet);
+      const from=pet.y;
+      const hover=!gravityOn();
+      const dir=pet.x<area.x+area.width/2?1:-1;
+      const vx=hover||pet.place?.type==='icon'?0:dir*(pet.mini?95:145);
+      const vy=pet.mini?-525:-665;
+      if(hover){
+        pet.on=pet.slide=pet.dest=pet.prev=pet.place=pet.settleAt=null;
+        pet.flight={vx,vy,last:performance.now(),bounces:0,
+          hover:{type:'hover',left:area.x,right:area.x+area.width,y:from}};
+        clock.frame();
+      }else startFall(pet,vx,vy);
+      pose(pet,'dangle',dir);
+      return true;
+    }
+    if(pet.busy||pet.on||rider(id)||pet.flight)return true;
+    const pad=s*(pet.mini?15:29);
+    let lo=Math.max(area.x+pad,pet.place?.left??-Infinity);
+    let hi=Math.min(area.x+area.width-pad,pet.place?.right??Infinity);
+    for(const other of pets.values()){
+      if(other===pet||other.flight||other.pull||Math.abs(pet.y-other.y)>32*s)continue;
+      const r=s*(bodies.radius(id)+bodies.radius(other.id)+3);
+      if(other.x<pet.x)lo=Math.max(lo,other.x+r);
+      else hi=Math.min(hi,other.x-r);
+    }
+    const dir=pet.x-lo>hi-pet.x?-1:1;
+    const distance=Math.min(98*s,Math.max(0,dir<0?pet.x-lo:hi-pet.x));
+    pet.dest=null;
+    pet.settleAt=null;
+    pet.slide={from:pet.x,to:pet.x+dir*distance,at:performance.now(),dir};
+    pet.returnAt=Math.max(pet.returnAt||0,Date.now()+5000);
+    pose(pet,'walk',-dir);
+    send('character-action',{id,action});
+    clock.frame();
+    return true;
+  }
+  function moonwalk(pet,now){
+    const slide=pet.slide;
+    const t=Math.min(1,(performance.now()-slide.at)/3250);
+    const x=slide.from+(slide.to-slide.from)*(t*t*(3-2*t));
+    if(t>=1||pet.busy||prefs().reduce){
+      pet.slide=null;
+      pet.anchor=pet.x;
+      pet.next=pet.react=now+1800;
+      pose(pet,'idle');return;
+    }
+    pet.x=x;
+    if(pet.place?.type==='window'||pet.place?.type==='composer')pet.place.offset=x-pet.place.origin;
+  }
   function step(pet,seconds,now,mouse) {
     const areas=displays(), area=nearest(areas,pet);
     if(pet.pull)return settle(pet,area,now);
@@ -381,6 +445,7 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
     }else{
       checkPerch(pet,area,now);
       if(pet.flight)return;
+      if(pet.slide)return moonwalk(pet,now);
       explore(pet,area,now,mouse);
     }
     if(pet.dest){
@@ -432,6 +497,7 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
         const moved=Math.abs(entry.x-pet.x)>.01;
         if(moved){
           pet.x=entry.x;
+          pet.slide=null;
           pet.anchor=entry.x;
           pet.dest=null;
           if(pet.place && (pet.x<pet.place.left||pet.x>pet.place.right))startFall(pet);
@@ -481,7 +547,7 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
     if(!pets.size||closed)return;
     // Picking up one pet must not cancel a refresh for another in mid-air.
     const active=[...pets.values()];
-    if(active.some(p=>p!==grab?.pet && (p.flight||p.pull)))return clock.frame();
+    if(active.some(p=>p!==grab?.pet && (p.flight||p.pull||p.slide)))return clock.frame();
     if(ms!==undefined)return clock.after(ms);
     if(grab)return clock.after(12);
     const walking=active.some(p=>p.dest||p.returning);
@@ -493,7 +559,7 @@ function outings({owner,displays,stage,floor=()=>null,prefs,send,menu,release,gu
     for(const pet of pets.values())dock(pet);
     clock.cancel();
   }
-  return {lift,drop,update,gather,returnOne,clear,
+  return {lift,drop,update,gather,returnOne,clear,perform,
     warm(){if(enabled())icons();},
     released(){if(grab&&!down())drop();},
     refresh(present){

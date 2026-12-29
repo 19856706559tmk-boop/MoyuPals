@@ -235,3 +235,35 @@ test('Three detached pets align on the taskbar, the middle can be carried off, t
     assert.equal(f.log.cat.x,f.log.clawd.x);
   }finally{f.field.close();}
 });
+test('Menu toss and moonwalk move the actual detached sprite, including stay-here and gravity-off',async()=>{
+  for(const interact of [true,false]){
+    const f=fixture();
+    try{
+      f.prefs.interact=interact;
+      f.prefs.gravity=interact;
+      const y=interact?940:430;
+      f.lift('cat',1410,y);f.drop();
+      const cat=f.log.cat;
+      assert.equal(f.field.perform('cat','toss'),true);
+      await waitUntil(()=>cat.y<y-45,750);
+      await waitUntil(()=>cat.y===y&&!f.field.busy);
+      assert.ok(cat.ys.every(v=>v<=y));
+      const x=cat.x;
+      assert.equal(f.field.perform('cat','moonwalk'),true);
+      await waitUntil(()=>cat.x<x-18,1600);
+      assert.equal(cat.y,y);
+      f.move('cat',1375,211);
+      await delay(100);
+      assert.equal(cat.y,211);
+      f.prefs.gravity=false;
+      f.drop();
+      await delay(80);
+      assert.equal(cat.x,1375);
+      assert.equal(f.field.perform('cat','coffee'),false);
+      f.prefs.reduce=true;
+      assert.ok(f.field.perform('cat','toss'));
+      await delay(80);
+      assert.equal(cat.y,211);
+    }finally{f.field.close();}
+  }
+});

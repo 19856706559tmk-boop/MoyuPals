@@ -50,6 +50,29 @@ app.whenReady().then(async () => {
   assert.deepEqual(start.actions,['plan','search','terminal']);
   const running = await waitFor(v=>v.actors[0][2]>start.actors[0][2]+2,3000);
   assert.equal(running.hidden,false);
+  await run(()=>rig.teamCue('photo'));
+  const badges=await run(async()=>{
+    await new Promise(done=>setTimeout(done,170));
+    return [...document.querySelectorAll('.moyu-show-job')].map(tag=>{
+      const rect=tag.getBoundingClientRect();
+      return {id:tag.dataset.owner,text:tag.textContent,z:+getComputedStyle(tag).zIndex,
+        left:rect.left,right:rect.right,top:rect.top};
+    }).sort((a,b)=>a.left-b.left);
+  });
+  assert.equal(badges.length,3);
+  assert.deepEqual(badges.map(v=>v.text),['搜索中','运行命令','列计划']);
+  assert.ok(badges.every((v,i)=>v.z>42 && v.top>=0 && v.left>=0 && v.right<=480 &&
+    (!i||v.left>badges[i-1].right)));
+  // Inspect the gap between performances. A spectator can legitimately
+  // show the short "done" badge once the next scene has begun.
+  await run(()=>{rig.teamCue('wave');rig.setState({jobs:{}});});
+  assert.equal(await run(()=>document.querySelectorAll('.moyu-show-job').length),0);
+  await run(()=>rig.performCharacter('cat','catRub'));
+  const hug=await waitFor(v=>v.scene?.key==='catRub'&&v.actors.filter(a=>a[1]==='catRub').length===2,4000);
+  assert.ok(hug.scene.order.includes('cat'));
+  assert.ok(hug.scene.offsets[1].x-hug.scene.offsets[0].x<=53);
+  await run(()=>{rig.teamCue('wave');});
+  console.log('PASS three separate work labels and a menu cuddle with the nearest partner');
   await run(()=>rig.setState({jobs:{dragon:'terminal'}}));
   await run(()=>{
     const cat=document.querySelector('[data-mascot-id=cat]');

@@ -175,6 +175,29 @@ if (!process.versions.electron) {
       assert.equal((await snap()).scene,null);
       assert.deepEqual(overlay.getBounds(),home);
       assert.equal(await run(()=>document.documentElement.hasAttribute('data-trail')),false);
+      for (const [title,key] of [['一起跳长绳','rope'],['多米诺接力','domino'],['挤一把小伞','rain']]){
+        await menu('cat','伙伴互动');
+        await pick('三宠小剧场');
+        await pick(title);
+        const act=await snap();
+        assert.equal(act.scene?.key,key);
+        assert.equal(act.scene.order.length,3);
+        assert.ok(overlay.getBounds().width>home.width);
+        await run(ms=>{
+          const now=performance.now.bind(performance);
+          performance.now=()=>now()+ms;
+        },act.scene.duration/2/act.scene.speed);
+        await delay(200);
+        const mid=await snap();
+        const centers=mid.scene.order.map(id=>mid.actors.find(a=>a.id===id).rect.left+48);
+        assert.ok(centers.every(x=>x<mid.scene.offset || x>mid.scene.offset+408));
+        assert.equal(await run(()=>document.querySelectorAll('.moyu-show-job').length),1);
+        await menu('cat','伙伴互动');
+        await pick('结束小剧场');
+        assert.equal((await snap()).scene,null);
+        assert.deepEqual(overlay.getBounds(),home);
+      }
+      console.log('PASS seven pets, rope, domino, umbrella and manual return');
       await menu('cat','伙伴互动');
       await pick('双宠小剧场');
       await pick('拔河较劲');

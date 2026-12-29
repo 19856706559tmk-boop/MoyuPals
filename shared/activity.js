@@ -36,13 +36,13 @@
     return poses[job] || 'idle';
   }
   const colors = { clawd:'#dd7958', cat:'#9d86db', dragon:'#c5d4eb' };
-  function draw(ctx, job, id, t) {
+  function draw(ctx, job, id, t, separateLabel=false) {
     const ink = '#353149', paper = '#fffbf2', accent = colors[id] || '#65a3eb';
     const rect = (x,y,w,h,c) => {
       ctx.fillStyle = c;
       ctx.fillRect(Math.round(x),Math.round(y),w,h);
     };
-    if (labels[job]) {
+    if (labels[job] && !separateLabel) {
       const label = labels[job];
       const width = 14 + label.length * 11;
       const y = ['magic','think','done','web'].includes(job) ? 3 : 17;

@@ -440,7 +440,7 @@ function openCompanionMenu(id, x, y, context, away=null) {
   const teamMenu = {
     label: '伙伴互动',
     submenu: [
-      ...(wide?[{label:wide.tug?'结束拔河':'结束横屏，走回去',click:()=>send('trail',{recall:true})}]:[{
+      ...(wide?[{label:wide.local?(wide.key==='tug'?'结束拔河':'结束小剧场'):'结束横屏，走回去',click:()=>send('trail',{recall:true})}]:[{
         label:'横屏大冒险',enabled:count>=2&&!reducedMotion,
         submenu:[{label:'随机来一场',click:()=>field.gather(()=>startTrail())},
           ...Object.entries(trail.titles).map(([key,label])=>({label,click:()=>field.gather(()=>startTrail(key))}))],
@@ -473,7 +473,9 @@ function openCompanionMenu(id, x, y, context, away=null) {
     const current = config.presentation[id] ?? actorDefaults;
     const update = (patch) => setConfig({ presentation: { ...config.presentation, [id]: { ...current, ...patch } } });
     const mini = miniIds.includes(id);
-    const actorAction = (label, action) => ({ label, click: () => send('character-action', { id, action }) });
+    const actorAction = (label, action) => ({ label, click: () => {
+      if(!field.perform(id,action))send('character-action',{id,action});
+    }});
     const chooseIdle = (idle) => {
       update({ idle });
       if (idle !== 'auto' && idle !== 'still') send('character-action', { id, action: idle });
@@ -615,17 +617,18 @@ function paintWalk(state) {
 
 // Expand only the horizontal strip containing the feet, maintaining the
 // normal stage's local coordinate system and the original monitor DPI.
-function startTrail(key,auto=false,pair) {
+function startTrail(key,auto=false,players) {
   const state=walker.state();
-  if(wide || reducedMotion || editingLayout || !lastBox || !state.at || !overlay.isVisible() || (!pair&&field.size))return;
+  if(wide || reducedMotion || editingLayout || !lastBox || !state.at || !overlay.isVisible() || (!players&&field.size))return;
   const area=nearest(displays,state.at);
-  // A crowded tug only needs room for two pets beside the existing group.
-  const extra=Math.ceil(232*area.scale);
-  const x=pair?Math.max(area.x,lastBox.x-extra):area.x;
-  const right=pair?Math.min(area.x+area.width,lastBox.x+lastBox.width+extra):area.x+area.width;
+  // Local shows can borrow a strip beside the spectators. The stage and
+  // the client anchor retain their original desktop coordinates.
+  const extra=Math.ceil(troupe.extraRoom(players?.length)*area.scale);
+  const x=players?Math.max(area.x,lastBox.x-extra):area.x;
+  const right=players?Math.min(area.x+area.width,lastBox.x+lastBox.width+extra):area.x+area.width;
   const width=Math.round((right-x)/area.scale);
   const offset=(lastBox.x-x)/area.scale;
-  if((!pair&&width<640) || offset<-1 || offset+stageWidth>width+1)return;
+  if((!players&&width<640) || offset<-1 || offset+stageWidth>width+1)return;
   const token=++trailSerial;
   stopWalking();
   // A non-resizable Electron window also pins its Win32 min/max track
@@ -635,22 +638,22 @@ function startTrail(key,auto=false,pair) {
     overlay.setResizable(false);
     return;
   }
-  wide={token,started:Date.now(),auto,tug:!!pair};
+  wide={token,started:Date.now(),auto,local:!!players,key};
   if(state.walking)placeOverlay();
   if(!key)key=trails.take();
-  else if(!pair)trails.seen(key);
-  send('trail',{key,auto,token,width,offset,pair,reverse:auto && Math.random()<.4});
+  else if(!players)trails.seen(key);
+  send('trail',{key,auto,token,width,offset,players,reverse:auto && Math.random()<.4});
 }
 function finishTrail(token,accepted=true){
   if(!wide || token!==wide.token)return;
-  const tug=wide.tug;
+  const local=wide.local;
   wide=null;
   if(lastBox && overlayHandle && !quitting){
     moveStage(overlayHandle,lastBox);
     overlay.setResizable(false);
   }
   const now=Date.now();
-  if(!tug)nextTrail=now+(accepted ? 185000+Math.random()*115000 : 12000+Math.random()*10000);
+  if(!local)nextTrail=now+(accepted ? 185000+Math.random()*115000 : 12000+Math.random()*10000);
   if(accepted)walker.postpone(now);
   stageBusy=false;
 }
@@ -822,9 +825,13 @@ function installIpc() {
     syncMouseInput();
   });
   ipcMain.on('stage-busy', (event,busy) => { if (isSender(event)) stageBusy = busy === true; });
-  ipcMain.on('tug-room',(event,pair)=>{
-    if(isSender(event)&&Array.isArray(pair)&&pair.length===2&&pair[0]!==pair[1]&&
-        pair.every(id=>Object.hasOwn(mainKeys,id)&&onStage(id)))startTrail('tug',false,pair);
+  ipcMain.on('show-room',(event,key,ids)=>{
+    if(!isSender(event)||typeof key!=='string'||!Array.isArray(ids)||ids.length<2||ids.length>7||
+        new Set(ids).size!==ids.length||!ids.every(id=>actorIds.includes(id)&&onStage(id)))return;
+    const allowed=Object.hasOwn(troupe.groupTitles,key) ||
+      ((Object.hasOwn(troupe.duetTitles,key)||key==='catRub')&&ids.length===2&&ids.every(id=>Object.hasOwn(mainKeys,id))) ||
+      (Object.hasOwn(troupe.titles,key)&&ids.length===3&&troupe.members.every(id=>ids.includes(id)));
+    if(allowed)startTrail(key,false,ids);
   });
   ipcMain.on('trail-end',(event,token,accepted)=>{
     if(isSender(event))finishTrail(token,accepted===true);

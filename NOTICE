@@ -185,3 +185,8 @@ MoyuPals 1.8.2, 2026-12-29. Reworked tug-of-war to choose a clear
 stretch of ground, skip detached spectators and draw the braided rope
 at the players' paws. Added tests for busy spectators, crowded casts,
 interrupted matches, stage restoration and both screen edges.
+
+MoyuPals 1.8.3, 2026-12-29. Shared clear-ground planning for local
+performances, paw-level props, animated kite handoffs and separate
+task labels. Added a partner cuddle, miniature prop placement, native
+toss and moonwalk movement and a 29-show geometry regression suite.

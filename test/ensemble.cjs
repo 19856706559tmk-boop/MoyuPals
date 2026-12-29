@@ -93,6 +93,9 @@ app.whenReady().then(async()=>{
     }
     const auto=__agDualMascotRig.mountDualMascotStage(root,{mascot:'quad-minis',
       troupe:MoyuTroupe,activity:MoyuActivity,freeRoam:true,camp:'gpt',positions:{},stacks:{},presentation:{},
+      // Use the same async request/response as the desktop host if the
+      // working dragon divides the available floor into two short lanes.
+      onShowRoom:(key,players)=>queueMicrotask(()=>auto.beginTrail({key,players,width:1272,offset:432,token:1})),
       behavior:{weights:{jump:0,toss:0,gesture:0,effect:0,snack:0,theater:45}},keepTowerSilhouettes:true});
     auto.setState({jobs:{dragon:'terminal'}});
     const start=performance.now();

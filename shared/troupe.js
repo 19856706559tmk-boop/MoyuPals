@@ -8,6 +8,14 @@
 
   const roster = 'r:c1,k1,d1';
   const members = ['clawd', 'dragon', 'cat'];
+  // Height to the bottom of a detached task label, in logical pixels.
+  // The scene renderer and the geometry regression sweep share this table.
+  const propTops={fireworks:155,kite:141,letter:111,bounce:122,fish:112,
+    rain:133,photo:141,rope:116,garden:116,band:114,domino:93,bubbles:94,
+    rail:126,glow:139,feast:119,snooze:113,tide:101,yarn:92,
+    relay:108,volley:150,snow:129,hurdles:105,butterfly:128};
+  const labelLift=(key,playing)=>playing?propTops[key]||94:64;
+  const extraRoom=count=>count===2?272:432;
   function opening(config = {}) {
     // The roster menu changes the live cast. Start the next session with the three leads.
     return { ...config, mascot: roster, minis: [] };
@@ -187,6 +195,10 @@
   };
   const titles = Object.fromEntries(Object.entries(scenes).map(([key, s]) => [key, s.title]));
   const duetTitles = Object.fromEntries(Object.entries(duets).map(([key,s])=>[key,s.title]));
+  // A character command, not another entry in the six-show shuffle.
+  duets.catRub={title:'贴贴',duration:2550,beats:[
+    [0,'tilt','lookNod'],[480,'catRub','catRub'],[1590,'happy','pet'],[2110,'lookNod','happy']
+  ]};
   const groupTitles={
     yarn:'追着毛线球跑',glow:'围捕萤火虫',snooze:'哈欠会传染',
     rail:'搭一列小火车',tide:'一起踩浪花',feast:'分一块长蛋糕',
@@ -470,27 +482,23 @@
   }
   const palette={clawd:'#dd7958',cat:'#a688eb',dragon:'#dce6fb',whale:'#68a5ea'};
 
-  // Reserve the complete rope plus recoil on one piece of clear ground.
-  // Choose the nearest usable space once, without moving any spectators.
-  function stageTug(show,actors,random,{width=408,left=0,obstacle,headroom=120}={}) {
-    const pair=show.order, from=pair.map(id=>actors[id].x);
-    const crowd=Object.entries(actors).filter(([id,p])=>!pair.includes(id)&&!p.outside&&!p.stackedOn)
+  // Compute empty intervals once per performance. A prop owns its entire
+  // path, including the area between the actors. Spectators stay put.
+  function space(order,actors,{width=408,left=0,obstacle}){
+    const crowd=Object.entries(actors).filter(([id,p])=>!order.includes(id)&&!p.outside&&!p.stackedOn)
       .map(([id,p])=>({x:p.x,r:p.busy?40:bodies.radius(id),height:p.height||bodies.height(id),busy:p.busy}));
-    const blocked=crowd.map(p=>[p.x-p.r-36,p.x+p.r+36]);
-    if(obstacle)blocked.push([obstacle.x-36,obstacle.x+obstacle.width+36]);
+    const blocked=crowd.map(p=>[p.x-p.r-4,p.x+p.r+4]);
+    if(obstacle)blocked.push([obstacle.x-4,obstacle.x+obstacle.width+4]);
     blocked.sort((a,b)=>a[0]-b[0]);
-    let lo=left+40, score=Infinity, to;
-    for(const [stop,next] of [...blocked,[width-40,width]]){
-      const hi=min(stop,width-40);
-      const gap=min(136,hi-lo);
-      if(gap>=68){
-        const a=min(hi-gap,max(lo,(from[0]+from[1]-gap)/2)),b=a+gap;
-        const distance=Math.abs(a-from[0])+Math.abs(b-from[1])+(136-gap)*1.4;
-        if(distance<score){score=distance;to=[a,b];}
-      }
+    const lanes=[];
+    let lo=max(0,left);
+    for(const [stop,next] of [...blocked,[width,width]]){
+      if(min(stop,width)>lo)lanes.push([lo,min(stop,width)]);
       lo=max(lo,next);
     }
-    if(!to)return null;
+    return {crowd,lanes};
+  }
+  function approach(from,to,crowd,headroom=120) {
     let takeoff=0;
     const jumps=from.map((x,i)=>{
       let height=0;
@@ -506,33 +514,96 @@
     if(takeoff>=.5)return null;
     const travel=max(...to.map((x,i)=>Math.abs(x-from[i])));
     const enter=round(takeoff?max(950,min(1580,travel*6.2)):max(420,travel*6.8));
+    return {from,to,jumps,takeoff,enter};
+  }
+  function stageTug(show,actors,random,stage={}) {
+    const from=show.order.map(id=>actors[id].x);
+    const {crowd,lanes}=space(show.order,actors,stage);
+    let score=Infinity,to;
+    for(const [start,end] of lanes){
+      const lo=start+40,hi=end-40,gap=min(136,hi-lo);
+      if(gap<68)continue;
+      const a=min(hi-gap,max(lo,(from[0]+from[1]-gap)/2)),b=a+gap;
+      const distance=Math.abs(a-from[0])+Math.abs(b-from[1])+(136-gap)*1.4;
+      if(distance<score){score=distance;to=[a,b];}
+    }
+    const route=to && approach(from,to,crowd,stage.headroom);
+    if(!route)return null;
+    const {enter}=route;
     const first=random()<.5?-1:1;
     const leave=enter+show.duration;
-    show.tug={from,to,jumps,takeoff,enter,leave,first};
+    show.tug={...route,leave,first};
     show.beats=[[0,'walk','walk'],...show.beats.map(([t,a,b])=>[enter+t,...(first<0?[a,b]:[b,a])]),
       [leave,'walk','walk']];
     show.duration=leave+enter;
     return show;
   }
 
-  function tugMotion(p,ms){
-    const {from,to,jumps,takeoff,enter,leave,first}=p.tug;
-    const t=ms-enter, returning=ms>leave;
-    const travel=unit((returning?p.duration-ms:ms)/enter);
-    // Start the jump before crossing a neighbour's hit box. Both paws
-    // return to ground before either end of the rope becomes visible.
+  // Reserve room for the body and any carried prop on both sides. The
+  // original beat clock starts only once everyone has reached the marks.
+  function stageShow(show,actors,stage){
+    const {order,key,group}=show;
+    const {crowd,lanes}=space(order,actors,stage);
+    const from=order.map(id=>actors[id].x);
+    const sorted=from.slice().sort((a,b)=>a-b);
+    const mid=(sorted[0]+sorted.at(-1))/2;
+    const margin=key==='fireworks'?48:key==='rain'?46:key==='duel'?36:32;
+    const radius=order.map(id=>small(id)?16:26);
+    const footprint=radius.reduce((sum,v)=>sum+2*v,0);
+    const desired={five:58,catRub:50,snack:77,magicHat:102,duel:118,shuttle:164,
+      rain:54,photo:60,domino:113,rope:99,garden:96,kite:100}[key]||98;
+    if(group&&!crowd.length && !stage.obstacle && !stage.left)return show;
+    let score=Infinity,best;
+    for(const [lo,hi] of lanes){
+      const span=hi-lo;
+      let w,marks;
+      if(group){
+        if(span<footprint+82)continue;
+        w=min(span,408);
+        const gap=(w-footprint-80)/(order.length-1);
+        let x=40;
+        marks=radius.map(r=>{x+=r;const v=x;x+=r+gap;return v;});
+      }else{
+        const gap=min(desired,(span-2*margin)/(order.length-1));
+        if(gap<min(desired,key==='shuttle'?98:key==='domino'?94:key==='garden'?86:70))continue;
+        w=gap*(order.length-1)+2*margin;
+        const rank=order.map((_,i)=>i).sort((a,b)=>from[a]-from[b]);
+        marks=order.map((_,i)=>margin+gap*rank.indexOf(i));
+      }
+      const x=min(hi-w,max(lo,mid-w/2));
+      const to=marks.map(c=>c+x);
+      const cost=to.reduce((sum,c,i)=>sum+Math.abs(c-from[i]),0);
+      if(cost<score){score=cost;best={to,x,w};}
+    }
+    if(!best)return null;
+    const route=approach(from,best.to,crowd,stage.headroom);
+    if(!route)return null;
+    const {enter}=route,leave=enter+show.duration;
+    const walk=order.map(()=> 'walk');
+    const entry={...route,left:best.x,width:best.w,leave,play:show};
+    return {...show,entry,duration:leave+enter,beats:[[0,...walk],
+      ...show.beats.map(([t,...poses])=>[t+enter,...poses]),[leave,...walk]]};
+  }
+  function approachFrame(route,ms,duration){
+    const {from,to,jumps,takeoff,enter,leave}=route;
+    const returning=ms>leave,travel=unit((returning?duration-ms:ms)/enter);
     const step=ease((travel-takeoff)/(1-2*takeoff));
+    return from.map((start,i)=>{
+      const lift=jumps[i]*4*travel*(1-travel);
+      const face=Math.sign(to[i]-start)*(returning?-1:1);
+      return {x:start+(to[i]-start)*step,y:-lift,tilt:lift?face*7*sin(2*PI*travel):0,face};
+    });
+  }
+
+  function tugMotion(p,ms){
+    const {to,enter,leave,first}=p.tug;
+    if(ms<enter||ms>leave)return approachFrame(p.tug,ms,p.duration);
+    const t=ms-enter;
     const pull=first*(hop(t,680,860,7)-hop(t,1420,970,8)+hop(t,2320,500,5)-hop(t,2780,540,6));
     const brace=ease((t-360)/400)*ease((3500-t)/150);
     const slip=hop(t,3470,760,8);
-    return from.map((start,i)=>{
+    return to.map((x,i)=>{
       const dir=i?-1:1;
-      const x=start+(to[i]-start)*step;
-      if(travel<1) {
-        const lift=(jumps[i]||0)*4*travel*(1-travel);
-        const face=Math.sign(to[i]-start)*(returning?-1:1);
-        return {x,y:-lift,tilt:lift?face*7*sin(2*PI*travel):0,face};
-      }
       const strain=brace*(8+1.4*sin(t/64))+slip*1.8;
       return {x:x+pull-dir*slip,y:-hop(t,3490,260,7),
         tilt:-dir*strain+pull*.56,face:dir};
@@ -542,10 +613,17 @@
   // Movement stays relative to the actors' ground positions. No layout edits
   // are needed and interruption always leaves the original coordinates intact.
   function motion(plan,ms,xs,width) {
+    if(plan.entry){
+      const e=plan.entry;
+      if(ms<e.enter||ms>e.leave)return approachFrame(e,ms,plan.duration);
+      ms-=e.enter;xs=e.to;plan=e.play;
+      if(plan.group)return groupMotion(plan,ms,xs.map(x=>x-e.left),e.width)
+        .map(o=>({...o,x:o.x+e.left}));
+    }
     if(plan.group)return groupMotion(plan,ms,xs,width);
     if(plan.tug)return tugMotion(plan,ms);
     const key=plan.key, n=xs.length, mid=(xs[0]+xs[n-1])/2;
-    const gap=min(plan.gap||0,(width-96)/2);
+    const gap=plan.arranged?0:min(plan.gap||0,(width-96)/2);
     const center=min(width-48-gap,max(48+gap,mid));
     const together=ease((ms-(key==='rain'?1180:0))/(key==='rain'?1050:790))*
       ease((plan.duration-ms)/760);
@@ -573,9 +651,12 @@
       } else if(key==='garden'){
         y-=hop(ms,4640+i*230,680,17);
       } else if(key==='five'){
-        if(!plan.split) dx=dir*max(0,(xs[1]-xs[0]-53)/2)*reach;
+        dx=dir*max(0,(xs[1]-xs[0]-53)/2)*reach;
         y-=hop(ms,1730,740,24)+hop(ms,2870,740,30);
         tilt=dir*reach*7;
+      } else if(key==='catRub'){
+        tilt=dir*(5+3*sin(ms/160))*reach;
+        y-=hop(ms,1470+i*130,410,7);
       } else if(key==='shuttle'){
         for(let j=i;j<4;j+=2)y-=hop(ms,410+j*1080,550,14+j*3);
       } else if(key==='duel') {
@@ -632,13 +713,19 @@
 
   // Object positions use the actors' live centres so resize and DPI changes preserve contact.
   function paint(ctx, scene, ms, xs, floorY, plan={}) {
+    if(plan.entry){
+      const {enter,leave,play}=plan.entry;
+      if(ms<enter || ms>leave)return;
+      ms-=enter;
+      play.offsets=plan.offsets;
+      plan=play;
+    }
     if(plan.group)return groupPaint(ctx,plan,ms,xs,floorY);
     const [a, b, c] = xs;
     const center=(a+b)/2;
     const lift = height => floorY - height;
     const ys=plan.offsets?.map(o=>o.y) || [0,0,0];
     const actors=plan.order||members;
-    const raised=plan.split ? 50 : 0;
     function pass(kind, x0, x1, begin, end, height, color) {
       const phase = (ms-begin)/(end-begin);
       if (phase < 0 || phase > 1) return;
@@ -718,8 +805,10 @@
         }
       }
       if(ms>1130&&ms<5040){
-        const span=round(81*min(ease((ms-1130)/370),ease((5040-ms)/350)));
-        line(ctx,cx,lift(75),cx,lift(36),'#df985e',3);
+        const span=round(86*min(ease((ms-1130)/370),ease((5040-ms)/350)));
+        const grip=b+16;
+        line(ctx,cx,lift(75),grip,lift(16)+ys[1],'#df985e',3);
+        line(ctx,grip,lift(16)+ys[1],grip-5,lift(14)+ys[1],'#93542b',4);
         for(let x=-span;x<=span;x+=2) {
           const y=lift(78-x*x/288);
           const edge=lift(53+3*cos(x*PI/20));
@@ -796,10 +885,17 @@
     } else if(scene==='kite'){
       const p=ease((ms-690)/1560), t=unit((ms-690)/5250);
       const x=a+(c-a)*(.5-.44*cos(2*PI*t)),y=lift(46+64*p+10*sin(5*PI*t));
-      const holder=ms<2600?a:ms<4000?c:b;
       if(ms>=610&&ms<=6270){
-        const h=lift(31)-hop(ms,3850+xs.indexOf(holder)*220,680,16);
+        // The spool passes from paw to paw, following the moving grips.
+        const right=ms<3270;
+        const u=ease(right?(ms-2130)/940:(ms-3640)/720);
+        const i=right?0:2,j=right?2:1;
+        const grip=[a+17,b+16,c-17];
+        const holder=grip[i]+u*(grip[j]-grip[i]);
+        const h=lift(14+4*u*(1-u)*(right?47:34))+ys[i]+u*(ys[j]-ys[i]);
         line(ctx,holder,h,x,y+9,'#b29993');
+        line(ctx,holder-3,h,holder+3,h,'#8a503d',4);
+        for(const d of [-4,4])line(ctx,holder+d,h-2,holder+d,h+3,'#f2ba65',3);
         let lastX=x,lastY=y+10;
         for(let i=1;i<=5;i++){
           const nx=x+11*sin(ms/240-i*.75),ny=y+10+6*i;
@@ -813,22 +909,28 @@
         const f=(ms-620-1080*i)/1020;
         if(f<0||f>1)continue;
         const from=i%2?b-20:a+20, to=i%2?a+20:b-20;
-        const h=43+4*f*(1-f)*(41+raised*.54+6*i);
+        const h=43+4*f*(1-f)*(41+6*i);
         stamp(ctx,'shuttle',from+(to-from)*f,lift(h),'#fac341',!!(i%2));
       }
       burst(ctx,a,lift(44),(ms-4710)/650,inks[1],21);
     } else if(scene==='tug'){
       paintTug(ctx,plan,ms,xs,floorY);
+    } else if(scene==='catRub'){
+      for(let i=0;i<3;i++){
+        const t=(ms-390-400*i)/1000;
+        if(t>0&&t<1)stamp(ctx,'heart',center+sin(PI*t)*(i-1)*15,lift(33+26*t),inks[0]);
+      }
     } else if(scene==='five'){
       for(const start of [1710,2850]){
         const f=(ms-start)/1010;
         if(f<0||f>=1)continue;
-        const u=sin(PI*f),y=lift(36+24*u+raised*.9);
-        stamp(ctx,'glove',a+(center-a-6)*u,y,palette[actors[0]]);
-        stamp(ctx,'glove',b-(b-center-6)*u,y,palette[actors[1]],true);
-        burst(ctx,center,y-12,(f-.46)*2.1,'#ffac3e',20,8);
+        const u=sin(PI*f),y=lift(15+5*u);
+        const grip=min((b-a)/2-7,14+6*u);
+        stamp(ctx,'glove',a+grip,y+ys[0],palette[actors[0]]);
+        stamp(ctx,'glove',b-grip,y+ys[1],palette[actors[1]],true);
+        burst(ctx,center,y+min(...ys)-12,(f-.42)*2.1,'#ffac3e',17,8);
       }
-      if(ms>3500&&ms<4300)stamp(ctx,'heart',center,lift(59+raised),inks[0]);
+      if(ms>3500&&ms<4300)stamp(ctx,'heart',center,lift(48),inks[0]);
     } else if(scene==='duel'){
       if(ms>660&&ms<2960) {
         const n=3-min(2,Math.floor((ms-660)/760));
@@ -840,13 +942,17 @@
         burst(ctx,xs[winner],lift(81),(ms-3830)/780,inks[1],19);
       }
     } else if(scene==='snack'){
-      const top=lift(67+raised*.8);
+      const top=lift(15);
+      if(ms>260&&ms<3450){
+        line(ctx,center-16,lift(6),center+14,lift(6),'#785036',4);
+        line(ctx,center-14,lift(7),center+14,lift(7),'#fbc67a',2);
+      }
       if(ms>310&&ms<1600)stamp(ctx,'toast',center,top,'#f49a64');
       if(ms>=1600 && ms<3300){
         const t=ease((ms-1600)/1540);
         for(const [i,x] of xs.entries()){
-          const px=center+(x-center)*t;
-          const py=top+(lift(28)-top)*t-25*sin(t*PI);
+          const px=center+(x-center+(i?-9:9))*t;
+          const py=top-3*t-10*sin(t*PI);
           const slice=art.toast;
           for(let j=0;j<slice.length;j++) for(let k=0;k<5;k++){
             const ch=slice[j][k+5*i];
@@ -856,17 +962,20 @@
       }
       if(ms>3450) for(const x of xs)stamp(ctx,'heart',x,lift(42+24*ease((ms-3450)/980)),inks[0]);
     } else if(scene==='magicHat'){
-      const h=lift(54+raised*.9);
+      const h=lift(10);
       if(ms>570&&ms<5440){
-        if(ms>=3170)stamp(ctx,'rabbit',center,h-8-19*ease((ms-3170)/450)-hop(ms,3680,760,13),'#ee9eb4');
+        if(ms>=3170)stamp(ctx,'rabbit',center,h-7-12*ease((ms-3170)/450)-hop(ms,3680,760,13),'#ee9eb4');
         stamp(ctx,'hat',center,h,'#ad70d4');
         if(ms<3130)stamp(ctx,'star',center+27*cos(ms/260),h-20+9*sin(ms/260),'#ffc857');
-        for(let i=0;i<2;i++)burst(ctx,center+(i?18:-18),h-16,(ms-3210-i*120)/900,inks[i],19,8);
+        for(let i=0;i<2;i++)burst(ctx,center+(i?14:-14),h-22,(ms-3210-i*120)/900,inks[i],14,8);
       }
     }
   }
   function plan(key, actors, participants, random=Math.random, stage) {
-    if(Object.hasOwn(groupTitles,key))return ensemble(key,actors,participants,random);
+    if(Object.hasOwn(groupTitles,key)){
+      const show=ensemble(key,actors,participants,random);
+      return show&&stage?stageShow(show,actors,stage):show;
+    }
     const duo=Object.hasOwn(duets,key);
     if (!duo && !Object.hasOwn(scenes,key)) return null;
     const cast=duo ? (participants || Object.keys(actors)).slice(0,2) : members;
@@ -883,8 +992,9 @@
         if (show.winner)show.beats=show.beats.map(([t,x,y])=>[t,y,x]);
       }
     }
+    if(stage)return stageShow({...show,arranged:true},actors,stage);
     return show;
   }
 
-  return { roster, members, opening, plan, motion, paint, titles, duetTitles, groupTitles, rotation };
+  return { roster, members, opening, plan, motion, paint, titles, duetTitles, groupTitles, rotation, labelLift, extraRoom };
 });

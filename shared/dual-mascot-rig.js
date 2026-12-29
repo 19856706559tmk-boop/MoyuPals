@@ -717,6 +717,7 @@
   // DSL 字段码: 0=backProp sh=shadow b=body e=eyes l=legs L=clawL R=clawR a=ears w=paws t=tail m=mouth 1=prop1 2=prop2 y=extraSym(无sym时) Y=extraSym(强制) z=sink
   // 值后缀: ~f (frameMod?A:B), ~c (clipMod?A:B), ~4 (phase4), ~3 (tickIdx%3), ~l (lt%len), ~a-b (a<=lt<b?A:B); ~ 表示 null, 空串跳过; 前缀 C:/K:/S:/W:/N: 对应蟹/猫龙鲸/猫/鲸/非鲸
   const POSE_DSL_RAW =
+    'catRub:e=happy/half~c,b=stand/squash~c,l=stand/crouch~c,K:a=nod,K:t=puff,C:L=open,C:R=open,y=heart|' +
     'flat:sh=w14,b=flat,e=flatEyes,l=~,C:L=flatLeft,C:R=flatRight,K:a=flat,K:w=~,K:t=curl|' +
     'dangle:sh=~,e=wide,l=dangle/flailA/dangle2/flailB~4,C:b=turnL/turnR~f,C:L=up,C:R=up,K:a=airplane,K:t=puff|' +
     'write:l=crouch,z=1,1=sheet,2=quill1/quill2~f,C:b=stand/turnR~f,C:R=write1/write2~f,K:a=stand/nod~f,K:w=write1/write2~f,K:t=sway/curl~f|' +
@@ -887,6 +888,22 @@
   };
 
   const ALL_POSE_KEYS = Array.from(new Set([...Object.keys(POSE_DSL), ...Object.keys(POSE_RECIPES), 'yawnStretch']));
+  // Miniature canvases have a different origin and only 20 by 16 cells.
+  // Keep a free row above the art for bobbing and two cells for the paws.
+  const miniProps=new Map();
+  function miniProp(name,side=false) {
+    const key=name+(side?':side':'');
+    if(miniProps.has(key))return miniProps.get(key);
+    const sprite=PROPS[name]||SYMS[name];
+    if(!sprite)return null;
+    const w=max(...sprite.rows.map(row=>row.length));
+    const food=!!PROPS[name];
+    const x=food||side?20-w:1;
+    const y=food?11-sprite.rows.length:1;
+    const item=shiftFrame(sprite,x-2-sprite.ox,y-5-sprite.oy);
+    miniProps.set(key,item);
+    return item;
+  }
 
   function resolvePart(dict, val) {
     return typeof val === 'string' ? dict[val] || null : val || null;
@@ -3015,17 +3032,18 @@
             else applyActorTransform(actor,fxNow);
           }
           trail.paint(ctx,scene,state,hCss-4);
+          placeJobLabels();
           return;
         }
         let xs=scene.order.map(id=>getEntWorldCx(getEnt(id)));
-        if (scene.gap || scene.duo || scene.group) {
+        if (scene.entry || scene.gap || scene.duo || scene.group) {
           const offsets=troupe.motion(scene,elapsed,xs,wCss);
           // A tug participant may change sides during the approach jump.
           // Solve in strip coordinates, keeping the stage origins untouched.
           const shift=scene.room?scene.offset:0;
           const cast=allActiveEnts().filter(a=>!a.stackedOn).map(actor=>{
             const i=scene.order.indexOf(actor.id), origin=getEntWorldCx(actor)+shift;
-            return {id:actor.id,prev:scene.tug?undefined:origin,x:offsets[i]?.x??origin,y:offsets[i]?.y??actor.y,
+            return {id:actor.id,prev:scene.tug||scene.entry?undefined:origin,x:offsets[i]?.x??origin,y:offsets[i]?.y??actor.y,
               lo:30,hi:wCss-30,fixed:i<0,busy:i<0&&isWorking(actor),i};
           });
           bodies.resolve(cast);
@@ -3040,6 +3058,7 @@
           });
         }
         troupe.paint(ctx,scene.key,elapsed,xs,hCss-4,scene);
+        placeJobLabels();
       } else if (!chromaSparks.length) releaseFxCanvas();
     };
 
@@ -3121,13 +3140,55 @@
       return working[actor.id] || (!travelling && actor.extraUntil > now ? actor.extraAction : '');
     }
 
+    // During a performance, tools stay on their original actor. Text lives
+    // on a separate plane above the highest prop and follows that actor's X.
+    const jobLabels=new Map();
+    function clearJobLabels(){
+      for(const node of jobLabels.values())node.remove();
+      jobLabels.clear();
+    }
+    function placeJobLabels(){
+      if(!scene||!jobLabels.size)return;
+      const offset=scene.offset||0, w=scene.width||readStageWidth();
+      const top=availableHeight()-20;
+      const labels=[];
+      for(const [actor,el] of jobLabels){
+        const half=7+el.textContent.length*5.5;
+        const x=clamp((actor.showMotion?.x??getEntWorldCx(actor))+offset,half+2,w-half-2);
+        const h=min(top,troupe.labelLift(scene.key,scene.order.includes(actor.id)));
+        labels.push({id:actor.id,x,el,h,r:half+2,lo:half+2,hi:w-half-2});
+      }
+      bodies.resolve(labels);
+      for(const {x,el,h} of labels){
+        const pos='translate3d('+round(x-offset)+'px,'+(-h)+'px,0) translateX(-50%)';
+        if(el._position!==pos){el._position=pos;el.style.transform=pos;}
+      }
+    }
     function paintAction(actor,now) {
       if (!actor.actionLayer) return;
       const action = visibleAction(actor,now);
       const frame = reducedMotion ? 0 : tickIdx;
-      const side=action && activity.labels[action] && !actor.outside && findDirectRider(actor.id)
+      const separate=!!(scene && !actor.outside && activity.labels[action]);
+      const side=!separate && action && activity.labels[action] && !actor.outside && findDirectRider(actor.id)
         ? (getEntWorldCx(actor)>readStageWidth()-108?'left':'right') : '';
-      if (actor.lastAction === action && side===actor.badgeSide && (!action || actor.actionFrame === frame)) return;
+      if (actor.lastAction === action && separate===actor.labelSeparated && side===actor.badgeSide && (!action || actor.actionFrame === frame)) return;
+      actor.labelSeparated=separate;
+      if(separate){
+        let tag=jobLabels.get(actor);
+        if(!tag){
+          tag=markNoTrOwned(doc.createElement('span'));
+          tag.className='moyu-show-job';
+          tag.dataset.owner=actor.id;
+          tag.setAttribute('aria-hidden','true');
+          tag.style.setProperty('--accent',({cat:'#b095ff',dragon:'#c5d4eb',clawd:'#ff966e'})[actor.id]||'#6ed7e7');
+          hostEl.appendChild(tag);
+          jobLabels.set(actor,tag);
+        }
+        if(tag.textContent!==activity.labels[action])tag.textContent=activity.labels[action];
+      }else if(jobLabels.has(actor)){
+        jobLabels.get(actor).remove();
+        jobLabels.delete(actor);
+      }
       actor.badgeSide=side;
       if(side){
         actor.el.dataset.carryLabel=activity.labels[action];
@@ -3146,7 +3207,7 @@
       }
       actor.actionFrame = frame;
       actor.actionContext.clearRect(0,0,CANVAS_W,CANVAS_H);
-      if (action) activity.draw(actor.actionContext,action,actor.id,frame-actor.actionTick);
+      if (action) activity.draw(actor.actionContext,action,actor.id,frame-actor.actionTick,separate);
       if(side)actor.actionContext.clearRect(0,0,CANVAS_W,45);
     }
 
@@ -3669,12 +3730,12 @@
           const miniLayers = [targetSprite];
           if (snacking) {
             const prop = mc.snack === 'coffee' ? 'hotCup' : 'donut';
-            miniLayers.push(shiftFrame(PROPS[prop + (reducedMotion ? 0 : tickIdx % 2)], 3, -4));
+            miniLayers.push(miniProp(prop + (reducedMotion ? 0 : tickIdx % 2)));
           }
           if (effects && (dozing && !escaping || previewing || snacking)) {
             const style = dozing ? null : effectStyle(mc, snacking ? 'snack' : 'preview', snacking ? mc.snackUntil : mc.previewUntil);
             const symbol = dozing ? dozeSymFor(mc) : SYMS[style] ? style : snacking ? 'heart' : 'spark';
-            if (style !== 'none' && SYMS[symbol]) miniLayers.push(shiftFrame(SYMS[symbol], hasRider ? 13 : 6, -1));
+            if (style !== 'none' && SYMS[symbol]) miniLayers.push(miniProp(symbol,hasRider));
           }
           const mKey = `${computeLayersFrameIdx(miniLayers)}|${targetMirror ? 1 : 0}|${targetTy}|${mc.canvas.width}`;
           if (mc.lastFrameKey !== mKey) {
@@ -3946,6 +4007,8 @@
         }
       }
       scene = null;
+      clearJobLabels();
+      for(const actor of activeMainActors())if(actor.labelSeparated)paintAction(actor,nowMs());
       if(completed.wide){
         const now=nowMs();
         duetUntil=now;
@@ -4007,9 +4070,10 @@
       const now=nowMs();
       const present=allActiveEnts();
       if(present.length<2||present.some(a=>a.dragging))return false;
-      if(info.key==='tug'){
-        if(!info.pair?.every(id=>present.includes(getEnt(id))&&!isWorking(getEnt(id))))return false;
-        return beginShow('tug',now,info.pair,info);
+      if(info.players){
+        if(!info.players.every(id=>present.includes(getEnt(id))))return false;
+        if((duos.includes(info.key)||info.key==='catRub')&&info.players.some(id=>isWorking(getEnt(id))))return false;
+        return beginShow(info.key,now,info.players,info);
       }
       if(info.auto && (scene||hasJobs()||stackPlan||towerTransfer||dozing||cyclePhase!=='roam'||
           now<duetUntil||present.some(a=>a.stackedOn||a.leap||a.ballisticActive||roamIdle(a)!=='auto')))return false;
@@ -4059,9 +4123,11 @@
       const plan = troupe.plan(key,players,pair,random,{width:room?.width||readStageWidth(),headroom:availableHeight()-37,
         left:room?0:options.roamLeft||0,obstacle:obstacle && obstacle.y<0 && obstacle.y+obstacle.height>-38?
           {...obstacle,x:obstacle.x+shift}:null});
-      if(!plan && key==='tug' && !room && options.onTugRoom && pair?.length===2){
+      if(!plan && !room && options.onShowRoom){
+        const ids=pair || (groups.includes(key)?present.map(a=>a.id):troupe.members);
+        if(!ids.every(id=>players[id]))return false;
         if(scene?.room || scene?.wide)endShow();
-        options.onTugRoom(pair);
+        options.onShowRoom(key,ids);
         return true;
       }
       if (!plan || plan.order.some(id => !present.includes(getEnt(id)) || getEnt(id).dragging)) return false;
@@ -4204,6 +4270,11 @@
     const runDuet = (name, mains = activeMainActors()) => {
       endShow();
       const now = nowMs();
+      if(name==='catRub'&&freeRoam&&troupe){
+        const pair=mains.filter(a=>!a.outside&&!isWorking(a)&&!a.stackedOn&&!a.leap&&!a.dragging&&!findDirectRider(a.id));
+        if(pair.length>=2 && beginShow('catRub',now,pair.slice(0,2).map(a=>a.id)))return;
+        name='chatGreet';
+      }
       if (!mains.length) {
         if (miniPileEnabled) { crabsWave(); renderAllFrames(now); }
         return;
@@ -6037,6 +6108,10 @@
         addTo('gesture', actorsForPose, (target) => {
           if (isMiniEnt(target)) crabsWave([target]);
           else {
+            if(pose==='catRub'){
+              const friend=ready.find(other=>other!==target&&!isMiniEnt(other)&&!isWorking(other)&&!other.stackedOn&&!other.leap);
+              if(friend && beginShow('catRub',now,[target.id,friend.id]))return;
+            }
             const sym = target.stackedOn || findDirectRider(target.id) ? 'spark' : null;
             startClip(target, pose, CLIP_MS[pose] || 3000, { sym, patrolDir: random() < .5 ? -1 : 1 });
           }
@@ -6698,7 +6773,7 @@
       actor.overrideUntil = actor.previewUntil = actor.symUntil = 0;
       actor.extraAction = action;
       actor.extraUntil = now+3400;
-      if (action === 'moonwalk') {
+      if (action === 'moonwalk' && !actor.outside) {
         const [lo,hi] = walkingLane(actor,readStageWidth());
         const dir = actor.x+48 < (lo+hi)/2 ? 1 : -1;
         const target = clamp(actor.x+48+dir*99,lo,hi);
@@ -6845,7 +6920,7 @@
           // not dislodge a rider in a tower the user explicitly requested.
           if (Object.keys(jobs).some(id => !working[id])) {
             cancelStack();
-            if(scene?.tug || scene?.order.some(id=>jobs[id] && !working[id])){
+            if(scene?.tug || scene?.entry || scene?.order.some(id=>jobs[id] && !working[id])){
               if(scene.wide)recallTrail();
               else endShow();
             }
@@ -7087,7 +7162,7 @@
         }
         if(action==='dock'){
           // A new arrival can occupy the reserved stretch of ground.
-          if(scene?.tug)endShow();
+          if(scene && !scene.wide)endShow();
           delete ent.el.dataset.outside;
           ent.outside=null;
           ent.contactX=null;
@@ -7172,6 +7247,12 @@
         cancelStack();
         const ent = getEnt(id);
         if (!ent || ent.dragging) return;
+        if(action==='catRub' && !ent.outside && !isWorking(ent) && !ent.stackedOn && !findDirectRider(id)){
+          const friends=availableLeads(nowMs(),false).filter(a=>a!==ent&&!a.leap&&!a.stackedOn&&
+            !findDirectRider(a.id)&&!a.ballisticActive&&roamIdle(a)!=='still');
+          friends.sort((a,b)=>abs(a.x-ent.x)-abs(b.x-ent.x));
+          if(friends.length && beginShow('catRub',nowMs(),[id,friends[0].id]))return;
+        }
         if (action==='juggle' || action==='moonwalk') {
           markActivity();
           extra(ent,action,nowMs());
@@ -7562,6 +7643,7 @@
       syncPowerState: syncPwr,
       dispose() {
         if(scene?.wide||scene?.room)endShow();
+        clearJobLabels();
         disposed = true;
         rim.on = false;
         rim.s = 0;
@@ -7630,6 +7712,7 @@
     PX,
     TICK,
     DOZE_TICK,
+    miniProp,
     OFFICIAL_OPEN_REF,
     PALETTES,
     CLAWD_PARTS,
